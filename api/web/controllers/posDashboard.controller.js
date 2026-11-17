@@ -135,8 +135,8 @@ export const getDashboardData = async (req, res) => {
       `SELECT
         COUNT(*) AS total_transactions,
         SUM(CASE WHEN status <> 'Cancelled' THEN final_amount ELSE 0 END) AS total_revenue,
-        SUM(CASE WHEN status <> 'Cancelled' AND payment_status = 'lunas' THEN final_amount ELSE 0 END) AS lunas_revenue,
-        SUM(CASE WHEN status <> 'Cancelled' AND (payment_status = 'belum_lunas' OR payment_status IS NULL OR payment_status = '') THEN final_amount ELSE 0 END) AS belum_lunas_revenue,
+        SUM(CASE WHEN status <> 'Cancelled' AND payment_status IN ('lunas', 'dp') THEN LEAST(paid_amount, final_amount) ELSE 0 END) AS lunas_revenue,
+        SUM(CASE WHEN status <> 'Cancelled' AND COALESCE(payment_status, '') <> 'lunas' THEN GREATEST(final_amount - paid_amount, 0) ELSE 0 END) AS belum_lunas_revenue,
         SUM(CASE WHEN status = 'Scheduled' THEN 1 ELSE 0 END) AS incoming_transactions,
         SUM(CASE WHEN status = 'In_Progress' THEN 1 ELSE 0 END) AS active_transactions,
         SUM(CASE WHEN status = 'Completed' THEN 1 ELSE 0 END) AS completed_transactions,
@@ -157,12 +157,12 @@ export const getDashboardData = async (req, res) => {
     const [trendRows] = await cleanoxPool.query(
       `SELECT
         DATE(COALESCE(payment_settled_date, service_date)) AS tanggal,
-        SUM(final_amount) AS sales,
+        SUM(LEAST(paid_amount, final_amount)) AS sales,
         COUNT(*) AS count
        FROM tr_transactions
        WHERE DATE(COALESCE(payment_settled_date, service_date)) BETWEEN ? AND ?
          AND status <> 'Cancelled'
-         AND COALESCE(payment_status, 'belum_lunas') = 'lunas'
+         AND COALESCE(payment_status, 'belum_lunas') IN ('lunas', 'dp')
        GROUP BY DATE(COALESCE(payment_settled_date, service_date))
        ORDER BY tanggal`,
       [date_start, date_end]
@@ -209,6 +209,7 @@ export const getDashboardData = async (req, res) => {
         t.final_amount,
         t.payment_method_id,
         t.payment_status,
+        t.paid_amount,
         pm.label AS payment_method_label,
         pm.\`group\` AS payment_method_group,
         GROUP_CONCAT(DISTINCT s.name ORDER BY s.name SEPARATOR ', ') AS daftar_item,
@@ -240,6 +241,7 @@ export const getDashboardData = async (req, res) => {
          t.final_amount,
          t.payment_method_id,
          t.payment_status,
+         t.paid_amount,
          pm.label,
          pm.\`group\`
        ORDER BY DATE(COALESCE(t.payment_settled_date, t.service_date)) DESC, t.id DESC`,
@@ -262,7 +264,7 @@ export const getDashboardData = async (req, res) => {
            AND DATE(COALESCE(t.payment_settled_date, t.service_date)) BETWEEN ? AND ?
          GROUP BY COALESCE(pm.\`group\`, 'Belum diisi')
        ) AS payment_method_agg
-       ORDER BY FIELD(method_group, 'Tunai', 'Transfer Bank', 'EDC', 'QRIS', 'E-Payment', 'Collaboration', 'Belum diisi'), method_group`,
+       ORDER BY FIELD(method_group, 'Tunai', 'Transfer Bank', 'EDC', 'QRIS', 'E-Payment', 'Collaboration', 'Compensation', 'Belum diisi'), method_group`,
       [date_start, date_end]
     );
 
@@ -368,6 +370,7 @@ export const getDashboardData = async (req, res) => {
         payment_method_id:
           row.payment_method_id == null ? null : Number(row.payment_method_id),
         payment_status: row.payment_status || 'belum_lunas',
+        paid_amount: Number(row.paid_amount || 0),
         payment_method_label: row.payment_method_label || null,
         payment_method_group: row.payment_method_group || null,
         is_rescheduled: Boolean(Number(row.is_rescheduled || 0)),

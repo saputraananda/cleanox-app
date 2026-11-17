@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { RefreshCw, Search, ArrowRight, SlidersHorizontal } from 'lucide-react';
 import api from '@shared/utils/api.js';
 import TablePagination, { DEFAULT_PAGE_SIZE, PAGE_SIZE_OPTIONS } from '@web/components/TablePagination.jsx';
+import { getPaymentStatusBadge } from '@web/utils/posPaymentStatus.js';
 
 const formatCurrency = (value) =>
   new Intl.NumberFormat('id-ID', {
@@ -356,18 +357,14 @@ export default function PosTransactionsPage() {
                             </span>
                             {(() => {
                               const isSmartlink = row.source_system === 'smartlink';
-                              const isLunas = isSmartlink || row.payment_status === 'lunas';
-                              const showPaymentBadge = isSmartlink || Boolean(row.payment_status);
-                              if (!showPaymentBadge) return null;
+                              const paymentStatus = isSmartlink ? 'lunas' : row.payment_status;
+                              if (!paymentStatus) return null;
+                              const badge = getPaymentStatusBadge(paymentStatus);
                               return (
                                 <span
-                                  className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
-                                    isLunas
-                                      ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                                      : 'border-amber-200 bg-amber-50 text-amber-700'
-                                  }`}
+                                  className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-semibold ${badge.className}`}
                                 >
-                                  {isLunas ? 'Lunas' : 'Belum lunas'}
+                                  {badge.label}
                                 </span>
                               );
                             })()}

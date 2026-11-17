@@ -1,3 +1,5 @@
+export const COMPENSATION_METHOD_GROUP = 'Compensation';
+
 /**
  * Derive payment method groups from API rows (mst_payment_method), preserving API order.
  * @param {Array<{ method_group?: string }>} paymentMethods

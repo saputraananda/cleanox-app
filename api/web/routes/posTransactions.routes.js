@@ -24,7 +24,8 @@ import {
   deletePosCustomerPhoto,
   uploadPosPaymentProof,
   deletePosPaymentProof,
-  updatePosTransactionPayment,
+  addPosTransactionPayment,
+  voidPosTransactionPayment,
   updatePosTransactionHeaderOffers,
   updatePosTransactionTransportFee,
   updatePosTransactionWaktuJalan,
@@ -130,7 +131,8 @@ router.get('/:id', getPosTransactionDetail);
 
 router.post('/', createPosTransaction);
 router.patch('/:id/status', updatePosTransactionStatus);
-router.patch('/:id/payment', updatePosTransactionPayment);
+router.post('/:id/payments', addPosTransactionPayment);
+router.post('/:id/payments/:paymentId/void', voidPosTransactionPayment);
 router.patch('/:id/header-offers', updatePosTransactionHeaderOffers);
 router.patch('/:id/transport-fee', updatePosTransactionTransportFee);
 router.patch('/:id/waktu-jalan', updatePosTransactionWaktuJalan);

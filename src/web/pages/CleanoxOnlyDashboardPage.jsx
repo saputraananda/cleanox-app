@@ -35,6 +35,7 @@ import TablePagination, {
   PAGE_SIZE_OPTIONS,
   paginateList,
 } from '@web/components/TablePagination.jsx';
+import { getPaymentStatusBadge } from '@web/utils/posPaymentStatus.js';
 
 const MONTHS_ID = [
   'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
@@ -351,7 +352,7 @@ export default function CleanoxOnlyDashboardPage() {
 
   const paymentStatusChartData = useMemo(() => {
     return (dashboardData.paymentStatusBreakdown || []).map((row) => ({
-      name: row.payment_status === 'lunas' ? 'Lunas' : 'Belum lunas',
+      name: getPaymentStatusBadge(row.payment_status).label,
       value: row.total,
       revenue: row.revenue,
       payment_status: row.payment_status,
@@ -967,12 +968,10 @@ export default function CleanoxOnlyDashboardPage() {
                         <td className="px-4 py-2.5">
                           <span
                             className={`inline-flex rounded-full border px-2 py-0.5 text-[9px] font-bold ${
-                              row.payment_status === 'lunas'
-                                ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                                : 'border-amber-200 bg-amber-50 text-amber-700'
+                              getPaymentStatusBadge(row.payment_status).className
                             }`}
                           >
-                            {row.payment_status === 'lunas' ? 'Lunas' : 'Belum lunas'}
+                            {getPaymentStatusBadge(row.payment_status).label}
                           </span>
                         </td>
                         <td className="px-4 py-2.5 text-slate-600 text-[13px]">

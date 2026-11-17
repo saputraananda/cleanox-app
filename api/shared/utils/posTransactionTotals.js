@@ -7,17 +7,52 @@ import {
   resolveMeterValue,
 } from './posMeterServices.js';
 import { computeTransactionPromoDiscount } from './posTransactionPromo.js';
-import { isCollaborationMethod } from './posCollaborationPayment.js';
+import {
+  COMPENSATION_RATE,
+  isCollaborationMethod,
+  isCompensationMethod,
+} from './posCollaborationPayment.js';
+import { syncPosPaymentSummary } from './posPaymentSummary.js';
 
 function toMoney(value) {
   return Number(Number(value || 0).toFixed(2));
 }
 
 /**
+ * Item tanpa promo (harga bruto). Dipakai saat metode Compensation aktif: promo tidak berlaku,
+ * tetapi datanya tetap utuh di database agar kembali berlaku saat metode diganti.
+ * line_total sudah berupa harga setelah promo, jadi menambah promo_discount_amount mengembalikan harga bruto.
+ */
+export function stripItemPromo(item) {
+  return {
+    ...item,
+    promo_name_snapshot: null,
+    promo_type_snapshot: null,
+    promo_value_snapshot: null,
+    promo_discount_amount: 0,
+    final_price_snapshot: item.base_price_snapshot,
+    line_total: toMoney(Number(item.line_total || 0) + Number(item.promo_discount_amount || 0)),
+  };
+}
+
+export async function isCompensationPaymentMethodId(connection, methodId) {
+  if (!methodId) return false;
+  const [[methodRow]] = await connection.query(
+    `SELECT \`group\` AS method_group FROM mst_payment_method WHERE id = ? LIMIT 1`,
+    [methodId]
+  );
+  return isCompensationMethod(methodRow);
+}
+
+/**
  * Recalc subtotal / discount / final + regenerate order messages.
  * Must run inside an open DB transaction.
  */
-export async function recalcPosTransactionMoney(connection, transactionId, { actorId = null } = {}) {
+export async function recalcPosTransactionMoney(
+  connection,
+  transactionId,
+  { actorId = null, syncPayments = true } = {}
+) {
   const [[transaction]] = await connection.query(
     `SELECT * FROM tr_transactions WHERE id = ? LIMIT 1`,
     [transactionId]
@@ -45,6 +80,7 @@ export async function recalcPosTransactionMoney(connection, transactionId, { act
 
   let subtotal = 0;
   let promoPart = 0;
+  let hasMeterPending = false;
 
   for (const row of items) {
     // Bundle lines are prepaid quota — exclude from billable subtotal / promo / diskon.
@@ -59,6 +95,7 @@ export async function recalcPosTransactionMoney(connection, transactionId, { act
         meter: row.meter,
       })
     ) {
+      hasMeterPending = true;
       continue;
     }
 
@@ -95,12 +132,8 @@ export async function recalcPosTransactionMoney(connection, transactionId, { act
     promoValue: transaction.discount_value_snapshot,
   }).discountAmount;
 
-  const discount = toMoney(Math.min(subtotal, Math.max(0, promoPart) + Math.max(0, diskonPart)));
-  const isHomeService = String(transaction.service_mode || '') === 'home_service';
-  const transportFee = toMoney(isHomeService ? Number(transaction.transport_fee || 0) : 0);
-  let finalAmount = toMoney(subtotal - discount + transportFee);
-
   let isCollaboration = false;
+  let isCompensation = false;
   if (transaction.payment_method_id) {
     const [[methodRow]] = await connection.query(
       `SELECT \`group\` AS method_group
@@ -110,7 +143,18 @@ export async function recalcPosTransactionMoney(connection, transactionId, { act
       [transaction.payment_method_id]
     );
     isCollaboration = isCollaborationMethod(methodRow);
+    isCompensation = isCompensationMethod(methodRow);
   }
+
+  // Compensation: promo/diskon tidak berlaku; harga layanan (subtotal) dipotong 50%, transport tetap penuh.
+  const discount = isCompensation
+    ? 0
+    : toMoney(Math.min(subtotal, Math.max(0, promoPart) + Math.max(0, diskonPart)));
+  const compensationAmount = isCompensation ? toMoney(subtotal * COMPENSATION_RATE) : 0;
+  const isHomeService = String(transaction.service_mode || '') === 'home_service';
+  const transportFee = toMoney(isHomeService ? Number(transaction.transport_fee || 0) : 0);
+  let finalAmount = toMoney(subtotal - discount - compensationAmount + transportFee);
+
   if (isCollaboration) {
     finalAmount = 0;
   }
@@ -132,7 +176,7 @@ export async function recalcPosTransactionMoney(connection, transactionId, { act
     [transactionId]
   );
 
-  const messageItems = items.map((row) => ({
+  const messageItems = (isCompensation ? items.map(stripItemPromo) : items).map((row) => ({
     service_name: row.service_name,
     qty: row.qty,
     meter: row.meter,
@@ -178,6 +222,7 @@ export async function recalcPosTransactionMoney(connection, transactionId, { act
     `UPDATE tr_transactions
      SET subtotal_amount = ?,
          discount_amount = ?,
+         compensation_amount = ?,
          transport_fee = ?,
          final_amount = ?,
          group_message_template = ?,
@@ -188,6 +233,7 @@ export async function recalcPosTransactionMoney(connection, transactionId, { act
     [
       toMoney(subtotal),
       toMoney(discount),
+      compensationAmount,
       transportFee,
       toMoney(finalAmount),
       groupMessageTemplate,
@@ -197,11 +243,18 @@ export async function recalcPosTransactionMoney(connection, transactionId, { act
     ]
   );
 
+  // Total berubah, jadi status DP/lunas bisa berubah: sinkronkan ringkasan pembayaran.
+  if (syncPayments) {
+    await syncPosPaymentSummary(connection, transactionId);
+  }
+
   return {
     subtotal: toMoney(subtotal),
     discount: toMoney(discount),
+    compensationAmount,
     transportFee,
     finalAmount: toMoney(finalAmount),
+    pricingPending: hasGcPending || hasMeterPending,
     items,
     transaction,
   };

@@ -9,6 +9,7 @@ import {
 } from './posCustomerOrderMessage.js';
 import { isMeterPricedService } from './posMeterServices.js';
 import { PDF_HEADER_RGB, wrap } from './posPdfLayout.js';
+import { buildPartialPaymentRows, COMPENSATION_ROW_LABEL } from './posPendingTotals.js';
 
 /** Portrait A4: full-width cropped kop is ~42mm; allow headroom. */
 export const E_RECEIPT_KOP_MAX_HEIGHT_MM = 50;
@@ -580,13 +581,16 @@ export function drawTakeHomeTotalsAndEstimation(
     transaction?.final_amount ?? transaction?.total_amount ?? Math.max(0, subtotal - discount + transport)
   );
 
+  const compensation = Number(transaction?.compensation_amount || 0);
   const rows = [
     { label: 'Subtotal', amount: subtotal },
     { label: 'Diskon', amount: discount },
+    ...(compensation > 0 ? [{ label: COMPENSATION_ROW_LABEL, amount: compensation }] : []),
     { label: 'Biaya Antar-Jemput', amount: transport },
   ];
 
-  const summaryH = 40;
+  const afterTotalRows = buildPartialPaymentRows(transaction);
+  const summaryH = 40 + (rows.length - 3) * 5.5 + afterTotalRows.length * 5.5;
   doc.setFillColor(255, 255, 255);
   doc.setDrawColor(226, 232, 240);
   doc.roundedRect(boxX, cy, boxW, summaryH, 2, 2, 'FD');
@@ -614,18 +618,32 @@ export function drawTakeHomeTotalsAndEstimation(
   doc.text('TOTAL', boxX + 4, sy);
   doc.text(`Rp ${total.toLocaleString('id-ID')}`, boxX + boxW - 4, sy, { align: 'right' });
 
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(71, 85, 105);
+  afterTotalRows.forEach((row) => {
+    sy += 5.5;
+    doc.text(row.label, boxX + 4, sy);
+    doc.text(`Rp ${row.amount.toLocaleString('id-ID')}`, boxX + boxW - 4, sy, { align: 'right' });
+  });
+
   cy += summaryH + 3;
 
   // 3. Payment Status Badge
   const paymentStatus = String(transaction?.payment_status || '').toLowerCase();
   const isPaid = paymentStatus === 'lunas' || paymentStatus === 'paid';
-  const badgeLabel = isPaid ? 'LUNAS' : 'BELUM LUNAS';
+  const isDp = paymentStatus === 'dp';
+  const badgeLabel = isPaid ? 'LUNAS' : isDp ? 'DP' : 'BELUM LUNAS';
   const badgeH = 7.5;
 
   if (isPaid) {
     doc.setFillColor(240, 253, 244);
     doc.setDrawColor(187, 247, 208);
     doc.setTextColor(22, 163, 74);
+  } else if (isDp) {
+    doc.setFillColor(240, 249, 255);
+    doc.setDrawColor(186, 230, 253);
+    doc.setTextColor(2, 132, 199);
   } else {
     doc.setFillColor(255, 241, 242);
     doc.setDrawColor(254, 205, 211);

@@ -15,6 +15,7 @@ import {
   createDiscount,
   updateDiscount,
   listPaymentMethods,
+  listComplaints,
   getCareReportTips,
   createCareReportTip,
   updateCareReportTip,
@@ -50,6 +51,7 @@ router.post('/services', createService);
 router.put('/services/:id', updateService);
 
 router.get('/payment-methods', listPaymentMethods);
+router.get('/complaints', listComplaints);
 
 router.get('/promos', listPromos);
 router.get('/promos/:id', getPromoDetail);

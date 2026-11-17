@@ -6,7 +6,9 @@ import {
   listActiveCustomerBundles,
 } from '../../shared/utils/posBundle.js';
 import { todayDateStringJakarta } from '../../shared/utils/posWorkerBusy.js';
-import { isCollaborationMethod } from '../../shared/utils/posCollaborationPayment.js';
+import { isCollaborationMethod, isCompensationMethod } from '../../shared/utils/posCollaborationPayment.js';
+import { PAYMENT_KIND_SETTLEMENT, syncPosPaymentSummary } from '../../shared/utils/posPaymentSummary.js';
+import { insertPaymentRow } from '../../shared/utils/posPayments.js';
 
 const PAYMENT_STATUSES = new Set(['belum_lunas', 'lunas']);
 
@@ -499,6 +501,10 @@ export const createBundlePurchase = async (req, res) => {
         await connection.rollback();
         return res.status(400).json({ message: 'Metode pembayaran tidak valid atau nonaktif' });
       }
+      if (isCompensationMethod(method)) {
+        await connection.rollback();
+        return res.status(400).json({ message: 'Compensation tidak berlaku untuk pembelian paket' });
+      }
       selectedPaymentMethod = method;
     }
 
@@ -551,6 +557,18 @@ export const createBundlePurchase = async (req, res) => {
        WHERE id = ?`,
       [customerBundleId, transactionId]
     );
+
+    if (paymentStatus === 'lunas' && selectedPaymentMethod) {
+      await insertPaymentRow(connection, {
+        transactionId,
+        kind: PAYMENT_KIND_SETTLEMENT,
+        methodId: selectedPaymentMethod.id,
+        amount: finalAmount,
+        paidDate: paymentSettledDate,
+        actorId: req.user?.id || null,
+      });
+      await syncPosPaymentSummary(connection, transactionId);
+    }
 
     if (paymentStatus === 'lunas') {
       await activateCustomerBundleOnPaid(connection, customerBundleId);

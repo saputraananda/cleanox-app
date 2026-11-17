@@ -393,7 +393,14 @@ export function drawTotalsBox(
   });
   doc.setFont('helvetica', 'bold');
   const noteLines = summary.note ? wrap(doc, summary.note, boxW - 8, 8.5) : [];
-  const boxH = 8 + 3 * 7 + 8 + noteLines.length * 4.5 + (showPaymentBadge ? 10 : 0) + 2;
+  const boxH =
+    8 +
+    summary.rows.length * 7 +
+    8 +
+    summary.afterTotalRows.length * 7 +
+    noteLines.length * 4.5 +
+    (showPaymentBadge ? 10 : 0) +
+    2;
 
   doc.setFillColor(248, 250, 252);
   doc.setDrawColor(203, 213, 225);
@@ -416,6 +423,15 @@ export function drawTotalsBox(
   doc.text(formatMoney(summary.totalAmount), boxX + boxW - 4, ty, { align: 'right' });
   ty += 8;
 
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.setTextColor(51, 65, 85);
+  for (const row of summary.afterTotalRows) {
+    doc.text(row.label, boxX + 4, ty);
+    doc.text(formatMoney(row.amount), boxX + boxW - 4, ty, { align: 'right' });
+    ty += 7;
+  }
+
   if (noteLines.length) {
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8.5);
@@ -425,8 +441,10 @@ export function drawTotalsBox(
   }
 
   if (showPaymentBadge) {
-    const isPaid = String(transaction.payment_status || '').toLowerCase() === 'lunas';
-    const badgeLabel = isPaid ? 'LUNAS' : 'BELUM LUNAS';
+    const paymentStatus = String(transaction.payment_status || '').toLowerCase();
+    const isPaid = paymentStatus === 'lunas';
+    const isDp = paymentStatus === 'dp';
+    const badgeLabel = isPaid ? 'LUNAS' : isDp ? 'DP' : 'BELUM LUNAS';
     const badgeY = ty + 1;
     const badgeH = 7;
     const badgePad = 2;
@@ -435,6 +453,10 @@ export function drawTotalsBox(
       doc.setFillColor(220, 252, 231);
       doc.setDrawColor(134, 239, 172);
       doc.setTextColor(21, 128, 61);
+    } else if (isDp) {
+      doc.setFillColor(224, 242, 254);
+      doc.setDrawColor(125, 211, 252);
+      doc.setTextColor(3, 105, 161);
     } else {
       doc.setFillColor(254, 226, 226);
       doc.setDrawColor(252, 165, 165);

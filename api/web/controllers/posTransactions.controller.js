@@ -34,9 +34,14 @@ import {
 import { syncTransactionStatusFromAssignments } from '../../shared/utils/posTransactionStatusSync.js';
 import { resolveEffectiveBasePrice } from '../../shared/utils/posServicePrice.js';
 import { computeTransactionPromoDiscount } from '../../shared/utils/posTransactionPromo.js';
-import { recalcPosTransactionMoney } from '../../shared/utils/posTransactionTotals.js';
+import { recalcPosTransactionMoney, stripItemPromo } from '../../shared/utils/posTransactionTotals.js';
 import {
-  activateCustomerBundleOnPaid,
+  addPosPayment,
+  loadPaymentMethod,
+  PosPaymentError,
+  voidPosPayment,
+} from '../../shared/utils/posPayments.js';
+import {
   assertBundleUsageLines,
   deductBundleBalances,
 } from '../../shared/utils/posBundle.js';
@@ -61,7 +66,10 @@ import {
   loadSharedPhotosGrouped,
   loadItemWorkNotesByTransactionId,
 } from '../../shared/utils/posSharedTaskEvidence.js';
-import { isCollaborationMethod, isEpaymentMethod, normalizeEpaymentSplit } from '../../shared/utils/posCollaborationPayment.js';
+import {
+  isCollaborationMethod,
+  isCompensationMethod,
+} from '../../shared/utils/posCollaborationPayment.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -78,7 +86,6 @@ const MAX_CUSTOMER_PHOTOS = 10;
 const MAX_PAYMENT_PROOFS = 10;
 const MAX_SCHEDULE_PROOFS = 5;
 export const MAX_SCHEDULE_PROOF_FILES = MAX_SCHEDULE_PROOFS;
-const PAYMENT_STATUSES = new Set(['belum_lunas', 'lunas']);
 
 const avatarBase64Cache = new Map();
 
@@ -124,23 +131,6 @@ async function getAvatarDataUrlCached(rawPath) {
   } catch {
     return null;
   }
-}
-
-async function loadPaymentMethod(connection, methodId) {
-  const id = Number(methodId);
-  if (!id) return null;
-  const [[row]] = await connection.query(
-    `SELECT id, \`group\` AS method_group, code, name, label, is_active
-     FROM mst_payment_method
-     WHERE id = ?
-     LIMIT 1`,
-    [id]
-  );
-  return row || null;
-}
-
-function shouldSkipPaymentProof(method) {
-  return isCollaborationMethod(method);
 }
 
 if (!fs.existsSync(CUSTOMER_PHOTO_BASE)) fs.mkdirSync(CUSTOMER_PHOTO_BASE, { recursive: true });
@@ -892,28 +882,6 @@ export const getPosTransactionDetail = async (req, res) => {
       if (methodRow) payment_method = methodRow;
     }
 
-    let secondary_payment_method = null;
-    if (transaction.secondary_payment_method_id) {
-      const [[secondaryRow]] = await cleanoxPool.query(
-        `SELECT id, \`group\` AS method_group, code, name, label
-         FROM mst_payment_method
-         WHERE id = ?
-         LIMIT 1`,
-        [transaction.secondary_payment_method_id]
-      );
-      if (secondaryRow) secondary_payment_method = secondaryRow;
-    }
-
-    const epaymentAmount =
-      transaction.epayment_amount == null ? null : Number(transaction.epayment_amount);
-    const finalAmountNum = Number(transaction.final_amount || 0);
-    const payment_remainder_amount =
-      epaymentAmount != null &&
-      Number.isFinite(epaymentAmount) &&
-      secondary_payment_method
-        ? Math.max(0, finalAmountNum - epaymentAmount)
-        : null;
-
     const [items] = await cleanoxPool.query(
       `SELECT
         i.*,
@@ -1032,18 +1000,48 @@ export const getPosTransactionDetail = async (req, res) => {
     }));
 
     const [paymentProofRows] = await cleanoxPool.query(
-      `SELECT id, photo_file, photo_path, sort_order, created_at
+      `SELECT id, payment_id, photo_file, photo_path, sort_order, created_at
        FROM tr_transaction_payment_proofs
        WHERE transaction_id = ?
        ORDER BY sort_order ASC, id ASC`,
       [transactionId]
     );
 
-    const payment_proofs = paymentProofRows.map((row) => ({
+    const mapPaymentProof = (row) => ({
       id: row.id,
       photo_file: row.photo_file,
       photo_path: toAdminPaymentProofPath(row.photo_file) || row.photo_path,
       created_at: row.created_at,
+    });
+    // Bukti draft: sudah diunggah tetapi belum dipasang ke pembayaran mana pun.
+    const payment_proofs = paymentProofRows
+      .filter((row) => row.payment_id == null)
+      .map(mapPaymentProof);
+
+    const [paymentRows] = await cleanoxPool.query(
+      `SELECT p.id, p.payment_kind, p.payment_method_id, p.amount, p.voided_at, p.void_reason, p.created_at,
+              DATE_FORMAT(p.paid_date, '%Y-%m-%d') AS paid_date,
+              pm.\`group\` AS method_group, pm.name AS method_name, pm.label AS method_label
+       FROM tr_transaction_payments p
+       INNER JOIN mst_payment_method pm ON pm.id = p.payment_method_id
+       WHERE p.transaction_id = ?
+       ORDER BY p.paid_date ASC, p.id ASC`,
+      [transactionId]
+    );
+    const payments = paymentRows.map((row) => ({
+      id: row.id,
+      payment_kind: row.payment_kind,
+      payment_method_id: Number(row.payment_method_id),
+      method_group: row.method_group,
+      method_label: row.method_label || row.method_name,
+      amount: Number(row.amount),
+      paid_date: row.paid_date,
+      voided_at: row.voided_at,
+      void_reason: row.void_reason,
+      created_at: row.created_at,
+      proofs: paymentProofRows
+        .filter((proof) => proof.payment_id === row.id)
+        .map(mapPaymentProof),
     }));
 
     const [scheduleChangeRows] = await cleanoxPool.query(
@@ -1086,7 +1084,11 @@ export const getPosTransactionDetail = async (req, res) => {
 
     let takehome_progress = null;
     let legacy_evidence = { before_photos: [], after_photos: [] };
-    let enrichedItems = items;
+    // Compensation: promo tidak berlaku, item ditampilkan dengan harga bruto (data promo tetap utuh).
+    const responseItems = isCompensationMethod(payment_method)
+      ? items.map(stripItemPromo)
+      : items;
+    let enrichedItems = responseItems;
 
     if (String(transaction.service_mode || 'home_service') === 'take_home') {
       const [[progressRow]] = await cleanoxPool.query(
@@ -1103,7 +1105,7 @@ export const getPosTransactionDetail = async (req, res) => {
         before_photos: mapAdminItemEvidencePhotos(grouped.general.before),
         after_photos: mapAdminItemEvidencePhotos(grouped.general.after),
       };
-      enrichedItems = items.map((item) => {
+      enrichedItems = responseItems.map((item) => {
         const bucket = grouped.byItem.get(Number(item.id)) || { before: [], after: [] };
         const noteRow = workNotesMap.get(Number(item.id)) || null;
         return {
@@ -1175,15 +1177,18 @@ export const getPosTransactionDetail = async (req, res) => {
         payment_status: transaction.payment_status || 'belum_lunas',
         payment_settled_date: formatPaymentSettledDateKey(transaction.payment_settled_date),
         payment_method,
-        epayment_amount: epaymentAmount,
-        secondary_payment_method_id:
-          transaction.secondary_payment_method_id == null
-            ? null
-            : Number(transaction.secondary_payment_method_id),
-        secondary_payment_method,
-        payment_remainder_amount,
+        paid_amount: Number(transaction.paid_amount || 0),
+        remaining_amount: Math.max(
+          0,
+          Number(transaction.final_amount || 0) - Number(transaction.paid_amount || 0)
+        ),
+        overpaid_amount: Math.max(
+          0,
+          Number(transaction.paid_amount || 0) - Number(transaction.final_amount || 0)
+        ),
         subtotal_amount: Number(transaction.subtotal_amount || 0),
         discount_amount: Number(transaction.discount_amount || 0),
+        compensation_amount: Number(transaction.compensation_amount || 0),
         transport_fee: Number(transaction.transport_fee || 0),
         promo_id: transaction.promo_id == null ? null : Number(transaction.promo_id),
         promo_name_snapshot: transaction.promo_name_snapshot || null,
@@ -1225,6 +1230,7 @@ export const getPosTransactionDetail = async (req, res) => {
       })),
       assignments: enrichedAssignments,
       customer_photos,
+      payments,
       payment_proofs,
       schedule_changes,
       takehome_progress,
@@ -1331,301 +1337,75 @@ export const deletePosCustomerPhoto = async (req, res) => {
   }
 };
 
-export const updatePosTransactionPayment = async (req, res) => {
+export const addPosTransactionPayment = async (req, res) => {
   const transactionId = Number(req.params.id);
   if (!transactionId) {
     return res.status(400).json({ message: 'ID transaksi tidak valid' });
   }
 
-  const hasMethod = Object.prototype.hasOwnProperty.call(req.body || {}, 'payment_method_id');
-  const hasStatus = Object.prototype.hasOwnProperty.call(req.body || {}, 'payment_status');
-  if (!hasMethod && !hasStatus) {
-    return res.status(400).json({ message: 'payment_method_id atau payment_status wajib diisi' });
+  const methodId = Number(req.body?.payment_method_id);
+  if (!methodId) {
+    return res.status(400).json({ message: 'Metode pembayaran wajib dipilih' });
+  }
+  const amountRaw = req.body?.amount;
+  const amount = amountRaw == null || String(amountRaw).trim() === '' ? null : Number(amountRaw);
+  if (amount != null && !Number.isFinite(amount)) {
+    return res.status(400).json({ message: 'Nominal pembayaran tidak valid' });
   }
 
   const connection = await cleanoxPool.getConnection();
   try {
     await connection.beginTransaction();
-
-    const [[transaction]] = await connection.query(
-      `SELECT id, status, payment_method_id, payment_status, payment_settled_date,
-              final_amount, epayment_amount, secondary_payment_method_id,
-              entry_kind, customer_bundle_id
-       FROM tr_transactions
-       WHERE id = ?
-       LIMIT 1
-       FOR UPDATE`,
-      [transactionId]
-    );
-    if (!transaction) {
-      await connection.rollback();
-      return res.status(404).json({ message: 'Transaksi POS tidak ditemukan' });
-    }
-    if (transaction.status === 'Cancelled') {
-      await connection.rollback();
-      return res.status(409).json({
-        message: 'Transaksi yang dibatalkan tidak dapat diubah pembayarannya',
-      });
-    }
-
-    const previousMethod = transaction.payment_method_id
-      ? await loadPaymentMethod(connection, transaction.payment_method_id)
-      : null;
-    const wasCollaboration = isCollaborationMethod(previousMethod);
-
-    let nextMethodId =
-      transaction.payment_method_id == null ? null : Number(transaction.payment_method_id);
-    let nextPaymentStatus = String(transaction.payment_status || 'belum_lunas');
-    let nextSettledDate = formatPaymentSettledDateKey(transaction.payment_settled_date);
-    let nextMethod = previousMethod;
-
-    if (hasMethod) {
-      const methodId = Number(req.body.payment_method_id);
-      if (!methodId) {
-        await connection.rollback();
-        return res.status(400).json({ message: 'Metode pembayaran tidak valid' });
-      }
-      const methodRow = await loadPaymentMethod(connection, methodId);
-      if (!methodRow || !Number(methodRow.is_active)) {
-        await connection.rollback();
-        return res.status(400).json({ message: 'Metode pembayaran tidak valid atau nonaktif' });
-      }
-      nextMethodId = methodId;
-      nextMethod = methodRow;
-    } else if (nextMethodId) {
-      nextMethod = await loadPaymentMethod(connection, nextMethodId);
-    }
-
-    const isCollab = isCollaborationMethod(nextMethod);
-
-    if (isCollab) {
-      nextPaymentStatus = 'lunas';
-    } else if (hasStatus) {
-      const status = String(req.body.payment_status || '').trim();
-      if (!PAYMENT_STATUSES.has(status)) {
-        await connection.rollback();
-        return res.status(400).json({
-          message: 'Status pembayaran wajib belum_lunas atau lunas',
-        });
-      }
-      nextPaymentStatus = status;
-    }
-
-    if (nextPaymentStatus === 'belum_lunas') {
-      nextSettledDate = null;
-    } else if (nextPaymentStatus === 'lunas') {
-      const existing = formatPaymentSettledDateKey(transaction.payment_settled_date);
-      const prevStatus = String(transaction.payment_status || 'belum_lunas');
-      if (prevStatus === 'lunas' && existing) {
-        nextSettledDate = existing;
-      } else {
-        nextSettledDate = todayDateStringJakarta();
-      }
-    }
-
-    // Bundle purchase: block un-pay if already activated and any quota used.
-    if (
-      String(transaction.entry_kind || '') === 'bundle_purchase' &&
-      String(transaction.payment_status || '') === 'lunas' &&
-      nextPaymentStatus === 'belum_lunas' &&
-      transaction.customer_bundle_id
-    ) {
-      const [[usage]] = await connection.query(
-        `SELECT
-           COUNT(*) AS balance_rows,
-           SUM(CASE WHEN remaining_amount < initial_amount THEN 1 ELSE 0 END) AS used_rows
-         FROM tr_customer_bundle_balances
-         WHERE customer_bundle_id = ?`,
-        [transaction.customer_bundle_id]
-      );
-      if (Number(usage?.used_rows || 0) > 0) {
-        await connection.rollback();
-        return res.status(409).json({
-          message: 'Pembelian paket yang sudah dipakai tidak dapat dikembalikan ke belum lunas',
-        });
-      }
-    }
-
-    if (nextPaymentStatus === 'lunas' && !shouldSkipPaymentProof(nextMethod)) {
-      const [[countRow]] = await connection.query(
-        `SELECT COUNT(*) AS total FROM tr_transaction_payment_proofs WHERE transaction_id = ?`,
-        [transactionId]
-      );
-      if (Number(countRow?.total || 0) < 1) {
-        await connection.rollback();
-        return res.status(400).json({
-          message: 'Unggah bukti pembayaran terlebih dahulu sebelum menandai lunas',
-        });
-      }
-    }
-
-    const bodyHasEpayment = Object.prototype.hasOwnProperty.call(
-      req.body || {},
-      'epayment_amount'
-    );
-    const bodyHasSecondary = Object.prototype.hasOwnProperty.call(
-      req.body || {},
-      'secondary_payment_method_id'
-    );
-
-    let secondaryMethod = null;
-    const secondaryMethodIdRaw = bodyHasSecondary
-      ? req.body.secondary_payment_method_id
-      : transaction.secondary_payment_method_id;
-    if (
-      secondaryMethodIdRaw != null &&
-      String(secondaryMethodIdRaw).trim() !== '' &&
-      Number(secondaryMethodIdRaw) > 0
-    ) {
-      secondaryMethod = await loadPaymentMethod(connection, Number(secondaryMethodIdRaw));
-      if (!secondaryMethod || !Number(secondaryMethod.is_active)) {
-        await connection.rollback();
-        return res.status(400).json({ message: 'Metode pembayaran sisa tidak valid atau nonaktif' });
-      }
-    }
-
-    const epaymentAmountRaw = bodyHasEpayment
-      ? req.body.epayment_amount
-      : transaction.epayment_amount;
-
-    let nextEpaymentAmount = null;
-    let nextSecondaryMethodId = null;
-    try {
-      const normalized = normalizeEpaymentSplit({
-        primaryMethod: nextMethod,
-        epaymentAmountRaw:
-          bodyHasEpayment || bodyHasSecondary || isEpaymentMethod(nextMethod)
-            ? epaymentAmountRaw
-            : null,
-        secondaryMethod: isEpaymentMethod(nextMethod) && !isCollab ? secondaryMethod : null,
-        finalAmount: transaction.final_amount,
-      });
-      nextEpaymentAmount = normalized.epayment_amount;
-      nextSecondaryMethodId = normalized.secondary_payment_method_id;
-    } catch (splitErr) {
-      await connection.rollback();
-      return res.status(splitErr.status || 400).json({
-        message: splitErr.message || 'Split E-Payment tidak valid',
-      });
-    }
-
-    await connection.query(
-      `UPDATE tr_transactions
-       SET payment_method_id = ?,
-           epayment_amount = ?,
-           secondary_payment_method_id = ?,
-           payment_status = ?,
-           payment_settled_date = ?,
-           updated_by = ?,
-           updated_at = NOW()
-       WHERE id = ?`,
-      [
-        nextMethodId,
-        nextEpaymentAmount,
-        nextSecondaryMethodId,
-        nextPaymentStatus,
-        nextSettledDate,
-        req.user?.id || null,
-        transactionId,
-      ]
-    );
-
-    if (isCollab || wasCollaboration) {
-      await recalcPosTransactionMoney(connection, transactionId, {
-        actorId: req.user?.id || null,
-      });
-    }
-
-    if (
-      String(transaction.entry_kind || '') === 'bundle_purchase' &&
-      nextPaymentStatus === 'lunas' &&
-      transaction.customer_bundle_id
-    ) {
-      await activateCustomerBundleOnPaid(connection, transaction.customer_bundle_id);
-    }
-
-    // If bundle purchase reverted to belum_lunas and never used, reset pending.
-    if (
-      String(transaction.entry_kind || '') === 'bundle_purchase' &&
-      nextPaymentStatus === 'belum_lunas' &&
-      transaction.customer_bundle_id
-    ) {
-      await connection.query(
-        `UPDATE tr_customer_bundles
-         SET status = 'pending_payment',
-             activated_at = NULL,
-             expires_at = NULL,
-             updated_at = NOW()
-         WHERE id = ?
-           AND status IN ('active', 'pending_payment')`,
-        [transaction.customer_bundle_id]
-      );
-    }
-
-    await syncTransactionStatusFromAssignments(connection, transactionId);
-
-    const method = nextMethodId
-      ? nextMethod || (await loadPaymentMethod(connection, nextMethodId))
-      : null;
-    const secondaryPaymentMethod = nextSecondaryMethodId
-      ? secondaryMethod && Number(secondaryMethod.id) === Number(nextSecondaryMethodId)
-        ? secondaryMethod
-        : await loadPaymentMethod(connection, nextSecondaryMethodId)
-      : null;
-
-    const [[freshTx]] = await connection.query(
-      `SELECT status, payment_status, final_amount, epayment_amount, secondary_payment_method_id,
-              DATE_FORMAT(payment_settled_date, '%Y-%m-%d') AS payment_settled_date
-       FROM tr_transactions WHERE id = ? LIMIT 1`,
-      [transactionId]
-    );
-
-    await connection.commit();
-
-    const freshEpayment =
-      freshTx?.epayment_amount == null ? null : Number(freshTx.epayment_amount);
-    const freshFinal = Number(freshTx?.final_amount || 0);
-    const paymentRemainder =
-      freshEpayment != null && secondaryPaymentMethod
-        ? Math.max(0, freshFinal - freshEpayment)
-        : null;
-
-    return res.json({
-      message: 'Pembayaran transaksi diperbarui',
-      payment_method_id: nextMethodId,
-      payment_status: nextPaymentStatus,
-      payment_settled_date: formatPaymentSettledDateKey(freshTx?.payment_settled_date) || nextSettledDate,
-      payment_method: method
-        ? {
-            id: Number(method.id),
-            method_group: method.method_group,
-            code: method.code,
-            name: method.name,
-            label: method.label,
-          }
-        : null,
-      epayment_amount: freshEpayment,
-      secondary_payment_method_id:
-        freshTx?.secondary_payment_method_id == null
-          ? null
-          : Number(freshTx.secondary_payment_method_id),
-      secondary_payment_method: secondaryPaymentMethod
-        ? {
-            id: Number(secondaryPaymentMethod.id),
-            method_group: secondaryPaymentMethod.method_group,
-            code: secondaryPaymentMethod.code,
-            name: secondaryPaymentMethod.name,
-            label: secondaryPaymentMethod.label,
-          }
-        : null,
-      payment_remainder_amount: paymentRemainder,
-      status: freshTx?.status || transaction.status,
-      final_amount: freshFinal,
+    const summary = await addPosPayment(connection, {
+      transactionId,
+      kind: String(req.body?.kind || '').trim(),
+      methodId,
+      amount,
+      paidDate: req.body?.paid_date ? String(req.body.paid_date).trim() : null,
+      actorId: req.user?.id || null,
+      compensationReason: req.body?.compensation_reason,
+      compensationChronology: req.body?.compensation_chronology,
+      complaintId: req.body?.compensation_complaint_id,
     });
+    await connection.commit();
+    return res.status(201).json({ message: 'Pembayaran dicatat', ...summary });
   } catch (error) {
     await connection.rollback();
-    console.error('[pos/updatePosTransactionPayment]', error.message);
-    return res.status(500).json({ message: 'Gagal memperbarui pembayaran transaksi' });
+    if (error instanceof PosPaymentError) {
+      return res.status(error.status).json({ message: error.message });
+    }
+    console.error('[pos/addPosTransactionPayment]', error.message);
+    return res.status(500).json({ message: 'Gagal mencatat pembayaran' });
+  } finally {
+    connection.release();
+  }
+};
+
+export const voidPosTransactionPayment = async (req, res) => {
+  const transactionId = Number(req.params.id);
+  const paymentId = Number(req.params.paymentId);
+  if (!transactionId || !paymentId) {
+    return res.status(400).json({ message: 'ID transaksi atau pembayaran tidak valid' });
+  }
+
+  const connection = await cleanoxPool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const summary = await voidPosPayment(connection, {
+      transactionId,
+      paymentId,
+      reason: req.body?.reason,
+      actorId: req.user?.id || null,
+    });
+    await connection.commit();
+    return res.json({ message: 'Pembayaran dibatalkan', ...summary });
+  } catch (error) {
+    await connection.rollback();
+    if (error instanceof PosPaymentError) {
+      return res.status(error.status).json({ message: error.message });
+    }
+    console.error('[pos/voidPosTransactionPayment]', error.message);
+    return res.status(500).json({ message: 'Gagal membatalkan pembayaran' });
   } finally {
     connection.release();
   }
@@ -1662,6 +1442,16 @@ export const updatePosTransactionHeaderOffers = async (req, res) => {
     if (transaction.status === 'Cancelled') {
       await connection.rollback();
       return res.status(409).json({ message: 'Transaksi yang dibatalkan tidak dapat diubah' });
+    }
+
+    const currentPaymentMethod = transaction.payment_method_id
+      ? await loadPaymentMethod(connection, transaction.payment_method_id)
+      : null;
+    if (isCompensationMethod(currentPaymentMethod)) {
+      await connection.rollback();
+      return res.status(409).json({
+        message: 'Promo & diskon tidak berlaku saat metode Compensation',
+      });
     }
 
     let nextPromoId = transaction.promo_id == null ? null : Number(transaction.promo_id);
@@ -1989,7 +1779,8 @@ export const uploadPosPaymentProof = async (req, res) => {
     }
 
     const [[countRow]] = await cleanoxPool.query(
-      `SELECT COUNT(*) AS total FROM tr_transaction_payment_proofs WHERE transaction_id = ?`,
+      `SELECT COUNT(*) AS total FROM tr_transaction_payment_proofs
+       WHERE transaction_id = ? AND payment_id IS NULL`,
       [transactionId]
     );
     if (Number(countRow?.total || 0) >= MAX_PAYMENT_PROOFS) {
@@ -2027,20 +1818,8 @@ export const deletePosPaymentProof = async (req, res) => {
   }
 
   try {
-    const [[transaction]] = await cleanoxPool.query(
-      `SELECT t.id, t.payment_status, t.payment_method_id, pm.\`group\` AS method_group
-       FROM tr_transactions t
-       LEFT JOIN mst_payment_method pm ON pm.id = t.payment_method_id
-       WHERE t.id = ?
-       LIMIT 1`,
-      [transactionId]
-    );
-    if (!transaction) {
-      return res.status(404).json({ message: 'Transaksi POS tidak ditemukan' });
-    }
-
     const [[photo]] = await cleanoxPool.query(
-      `SELECT id, photo_file
+      `SELECT id, photo_file, payment_id
        FROM tr_transaction_payment_proofs
        WHERE id = ? AND transaction_id = ?`,
       [photoId, transactionId]
@@ -2048,18 +1827,9 @@ export const deletePosPaymentProof = async (req, res) => {
     if (!photo) {
       return res.status(404).json({ message: 'Bukti pembayaran tidak ditemukan' });
     }
-
-    const [[countRow]] = await cleanoxPool.query(
-      `SELECT COUNT(*) AS total FROM tr_transaction_payment_proofs WHERE transaction_id = ?`,
-      [transactionId]
-    );
-    if (
-      String(transaction.payment_status || '') === 'lunas' &&
-      Number(countRow?.total || 0) <= 1 &&
-      !shouldSkipPaymentProof(transaction)
-    ) {
+    if (photo.payment_id != null) {
       return res.status(409).json({
-        message: 'Ubah status menjadi belum lunas sebelum menghapus bukti terakhir',
+        message: 'Bukti sudah terpasang pada pembayaran; batalkan pembayarannya bila salah',
       });
     }
 
@@ -2168,6 +1938,12 @@ export const createPosTransaction = async (req, res) => {
       if (!paymentMethod) {
         await connection.rollback();
         return res.status(400).json({ message: 'Metode pembayaran tidak valid atau nonaktif' });
+      }
+      if (isCompensationMethod(paymentMethod)) {
+        await connection.rollback();
+        return res.status(400).json({
+          message: 'Compensation hanya dapat dipilih dari halaman detail transaksi',
+        });
       }
       selectedPaymentMethod = paymentMethod;
     }
@@ -3994,7 +3770,7 @@ export const cancelPosTransaction = async (req, res) => {
     await connection.beginTransaction();
 
     const [[transaction]] = await connection.query(
-      `SELECT id, status, customer_name, transaction_no, service_date
+      `SELECT id, status, customer_name, transaction_no, service_date, paid_amount
        FROM tr_transactions
        WHERE id = ?
        FOR UPDATE`,
@@ -4009,6 +3785,13 @@ export const cancelPosTransaction = async (req, res) => {
     if (['Completed', 'Cancelled'].includes(transaction.status)) {
       await connection.rollback();
       return res.status(409).json({ message: 'Transaction is already completed or cancelled' });
+    }
+
+    if (Number(transaction.paid_amount || 0) > 0) {
+      await connection.rollback();
+      return res.status(409).json({
+        message: 'Nota sudah punya pembayaran. Batalkan pembayarannya terlebih dahulu',
+      });
     }
 
     await connection.query(

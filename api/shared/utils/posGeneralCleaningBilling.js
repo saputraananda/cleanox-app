@@ -1,4 +1,5 @@
 import { createPosTracking } from './posTracking.js';
+import { syncPosPaymentSummary } from './posPaymentSummary.js';
 import { computeTransactionPromoDiscount } from './posTransactionPromo.js';
 
 export function isGeneralCleaningCategory(categoryName) {
@@ -292,16 +293,30 @@ export async function finalizeGeneralCleaningPricingFromWindow(
     ]
   );
 
+  // Compensation: hitungan di atas belum memotong 50%, jadi hitung ulang lewat jalur terpusat.
+  // Dynamic import menghindari circular dependency dengan posTransactionTotals.js.
+  let effectiveFinalAmount = finalAmount;
+  const { recalcPosTransactionMoney, isCompensationPaymentMethodId } = await import(
+    './posTransactionTotals.js'
+  );
+  if (await isCompensationPaymentMethodId(connection, tx.payment_method_id)) {
+    const totals = await recalcPosTransactionMoney(connection, transactionId, { actorId });
+    effectiveFinalAmount = totals.finalAmount;
+  } else {
+    // Total final berubah: status DP atau lunas bisa ikut berubah.
+    await syncPosPaymentSummary(connection, transactionId);
+  }
+
   await createPosTracking(
     connection,
     transactionId,
     'Completed',
     trackingTitle,
-    `General Cleaning difinalisasi: ${billingHours} jam · total ${toMoney(finalAmount)}`,
+    `General Cleaning difinalisasi: ${billingHours} jam · total ${toMoney(effectiveFinalAmount)}`,
     actorId
   );
 
-  return { finalized: true, billingHours, finalAmount };
+  return { finalized: true, billingHours, finalAmount: effectiveFinalAmount };
 }
 
 /**

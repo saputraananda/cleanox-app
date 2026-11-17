@@ -13,6 +13,7 @@ import api from '@shared/utils/api.js';
 import BodyPortal from '@web/components/BodyPortal.jsx';
 import TablePagination, { PAGE_SIZE_OPTIONS } from '@web/components/TablePagination.jsx';
 import PaymentMethodPicker from '@web/components/PaymentMethodPicker.jsx';
+import { COMPENSATION_METHOD_GROUP } from '@web/utils/posPaymentMethods.js';
 
 const inputClass =
   'w-full rounded-[12px] border border-slate-200 bg-slate-50 px-3 py-2.5 text-[13px] text-slate-800 transition duration-150 focus:bg-white focus:border-blue-400 focus:outline-none focus:shadow-[0_0_0_3px_rgba(59,130,246,.12)]';
@@ -516,6 +517,7 @@ export default function PosBundlePurchasePage() {
                           paymentMethods={paymentMethods}
                           value={paymentMethodId}
                           onChange={(methodId) => setPaymentMethodId(methodId)}
+                          excludeGroups={[COMPENSATION_METHOD_GROUP]}
                           allowClear
                         />
                       </div>

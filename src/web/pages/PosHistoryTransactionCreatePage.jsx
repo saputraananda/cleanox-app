@@ -33,6 +33,7 @@ import {
 import { isBlankAddress } from '@web/utils/posCustomerAddress.js';
 import { computeTransactionPromoDiscount } from '@web/utils/posTransactionPromo.js';
 import PaymentMethodPicker from '@web/components/PaymentMethodPicker.jsx';
+import { COMPENSATION_METHOD_GROUP } from '@web/utils/posPaymentMethods.js';
 
 const inputClass =
   'w-full rounded-[12px] border border-slate-200 bg-slate-50 px-3 py-2.5 text-[13px] text-slate-800 transition duration-150 focus:bg-white focus:border-blue-400 focus:outline-none focus:shadow-[0_0_0_3px_rgba(59,130,246,.12)]';
@@ -981,6 +982,7 @@ export default function PosHistoryTransactionCreatePage() {
             <PaymentMethodPicker
               paymentMethods={paymentMethods}
               value={form.payment_method_id}
+              excludeGroups={[COMPENSATION_METHOD_GROUP]}
               onChange={(methodId, _method, group) => {
                 setPaymentGroup(group);
                 setForm((prev) => ({ ...prev, payment_method_id: methodId }));

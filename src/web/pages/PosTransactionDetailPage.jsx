@@ -22,10 +22,13 @@ import { downloadPosEReceiptPdf, loadEReceiptKopAsDataUrl, loadImageAsDataUrl } 
 import { downloadPosInternalInvoicePdf } from '@web/utils/posInternalInvoicePdf.js';
 import { downloadPosOrderFormPdf } from '@web/utils/posOrderFormPdf.js';
 import PosTakehomeStageTimeline from '@web/components/PosTakehomeStageTimeline.jsx';
-import PaymentMethodPicker from '@web/components/PaymentMethodPicker.jsx';
+import PosPaymentPanel from '@web/components/PosPaymentPanel.jsx';
 import PosCareReportModal from '@web/components/PosCareReportModal.jsx';
 import cleanoxLogo from '../../assets/cleanox.png';
 import cleanoxMascot from '../../assets/cleanox-mascot.png';
+import { COMPENSATION_METHOD_GROUP } from '@web/utils/posPaymentMethods.js';
+import { getPaymentStatusBadge } from '@web/utils/posPaymentStatus.js';
+import { formatCurrency, todayKeyJakarta } from '@web/utils/posFormat.js';
 
 const MAX_SCHEDULE_PROOFS = 5;
 
@@ -35,14 +38,6 @@ const emptyAddItemDraft = () => ({
   meter_length: '',
   meter_width: '',
 });
-
-const formatCurrency = (value) =>
-  new Intl.NumberFormat('id-ID', {
-    style: 'currency',
-    currency: 'IDR',
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 0,
-  }).format(Number(value || 0));
 
 const formatDateTime = (value) => {
   if (!value) return '-';
@@ -98,14 +93,6 @@ const formatPaymentSettledLabel = (value) => {
     year: 'numeric',
   });
 };
-
-const todayKeyJakarta = () =>
-  new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Jakarta',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(new Date());
 
 const addDaysKey = (dateKey, days) => {
   if (!dateKey) return null;
@@ -185,15 +172,6 @@ export default function PosTransactionDetailPage() {
   const [paymentPreviewMap, setPaymentPreviewMap] = useState({});
   const paymentPreviewMapRef = useRef({});
   const [paymentMethods, setPaymentMethods] = useState([]);
-  const [paymentForm, setPaymentForm] = useState({
-    payment_method_id: '',
-    payment_status: 'belum_lunas',
-    payment_group: '',
-    epayment_amount: '',
-    secondary_payment_group: '',
-    secondary_payment_method_id: '',
-  });
-  const [paymentSaving, setPaymentSaving] = useState(false);
   const [meterDrafts, setMeterDrafts] = useState({});
   const [meterSavingId, setMeterSavingId] = useState(null);
   const [gcHoursDraft, setGcHoursDraft] = useState('');
@@ -403,19 +381,6 @@ export default function PosTransactionDetailPage() {
       setCancelNote('');
       setScheduleSuccess('');
       const tx = nextDetail.transaction || {};
-      setPaymentForm({
-        payment_method_id: tx.payment_method_id ? String(tx.payment_method_id) : '',
-        payment_status: tx.payment_status || 'belum_lunas',
-        payment_group: tx.payment_method?.method_group || '',
-        epayment_amount:
-          tx.epayment_amount == null || tx.epayment_amount === ''
-            ? ''
-            : String(Number(tx.epayment_amount)),
-        secondary_payment_group: tx.secondary_payment_method?.method_group || '',
-        secondary_payment_method_id: tx.secondary_payment_method_id
-          ? String(tx.secondary_payment_method_id)
-          : '',
-      });
       setOfferForm({
         promo_id: tx.promo_id ? String(tx.promo_id) : '',
         discount_id: tx.discount_id ? String(tx.discount_id) : '',
@@ -446,7 +411,10 @@ export default function PosTransactionDetailPage() {
           legacy_evidence: nextDetail.legacy_evidence || null,
         }),
         refreshCustomerPreviews(nextDetail.customer_photos || []),
-        refreshPaymentPreviews(nextDetail.payment_proofs || []),
+        refreshPaymentPreviews([
+          ...(nextDetail.payment_proofs || []),
+          ...(nextDetail.payments || []).flatMap((payment) => payment.proofs),
+        ]),
         refreshScheduleChangePreviews(nextDetail.schedule_changes || []),
         refreshTakehomePreviews(nextDetail.takehome_progress),
       ]);
@@ -802,6 +770,7 @@ export default function PosTransactionDetailPage() {
     assignments,
     tracking,
     customer_photos: customerPhotos = [],
+    payments = [],
     payment_proofs: paymentProofs = [],
     schedule_changes: scheduleChanges = [],
     takehome_progress: takehomeProgress,
@@ -811,7 +780,10 @@ export default function PosTransactionDetailPage() {
   const isTakeHome = String(transaction.service_mode || 'home_service') === 'take_home';
   const isHistoryEntry = Boolean(transaction.is_history_entry);
   const isBundlePurchase = String(transaction.entry_kind || '') === 'bundle_purchase';
-  const canEditOffers = transaction.status !== 'Cancelled' && !isBundlePurchase;
+  const isCompensationApplied =
+    transaction.payment_method?.method_group === COMPENSATION_METHOD_GROUP;
+  const canEditOffers =
+    transaction.status !== 'Cancelled' && !isBundlePurchase && !isCompensationApplied;
   const availablePromos = (() => {
     const map = new Map();
     for (const item of items || []) {
@@ -861,121 +833,6 @@ export default function PosTransactionDetailPage() {
   const canUploadCustomerPhotos =
     transaction.status !== 'Cancelled' && customerPhotos.length < 10;
   const canEditPayment = transaction.status !== 'Cancelled';
-  const canUploadPaymentProofs =
-    canEditPayment && paymentProofs.length < 10;
-  const selectedPaymentMethod =
-    paymentMethods.find((m) => Number(m.id) === Number(paymentForm.payment_method_id)) ||
-    transaction.payment_method ||
-    null;
-  const activePaymentGroup =
-    paymentForm.payment_group || selectedPaymentMethod?.method_group || '';
-  const isCollaborationPayment = activePaymentGroup === 'Collaboration';
-  const isEpaymentPayment = activePaymentGroup === 'E-Payment';
-  const finalAmountNum = Number(transaction.final_amount || 0);
-  const epaymentAmountNum =
-    paymentForm.epayment_amount === '' ? null : Number(paymentForm.epayment_amount);
-  const paymentRemainderNum =
-    isEpaymentPayment &&
-    epaymentAmountNum != null &&
-    Number.isFinite(epaymentAmountNum)
-      ? Math.max(0, finalAmountNum - epaymentAmountNum)
-      : null;
-
-  const handlePaymentMethodChange = (methodId, _method, group) => {
-    setPaymentForm((prev) => {
-      const leavingEpayment = group !== 'E-Payment';
-      return {
-        ...prev,
-        payment_group: group,
-        payment_method_id: methodId,
-        payment_status:
-          group === 'Collaboration'
-            ? 'lunas'
-            : prev.payment_group === 'Collaboration'
-              ? 'belum_lunas'
-              : prev.payment_status,
-        epayment_amount: leavingEpayment ? '' : prev.epayment_amount,
-        secondary_payment_group: leavingEpayment ? '' : prev.secondary_payment_group,
-        secondary_payment_method_id: leavingEpayment ? '' : prev.secondary_payment_method_id,
-      };
-    });
-  };
-
-  const handleSecondaryPaymentMethodChange = (methodId, _method, group) => {
-    setPaymentForm((prev) => ({
-      ...prev,
-      secondary_payment_group: group,
-      secondary_payment_method_id: methodId,
-    }));
-  };
-
-  const handleSavePayment = async () => {
-    if (!canEditPayment || paymentSaving) return;
-    if (!paymentForm.payment_method_id) {
-      setError('Metode pembayaran wajib dipilih');
-      return;
-    }
-    const savingAsCollaboration =
-      (paymentMethods.find((m) => Number(m.id) === Number(paymentForm.payment_method_id))
-        ?.method_group || '') === 'Collaboration';
-    const savingAsEpayment =
-      (paymentMethods.find((m) => Number(m.id) === Number(paymentForm.payment_method_id))
-        ?.method_group || '') === 'E-Payment';
-
-    let epaymentPayload = null;
-    let secondaryPayload = null;
-    if (savingAsEpayment) {
-      const amountRaw = String(paymentForm.epayment_amount || '').trim();
-      const amountNum = amountRaw === '' ? null : Number(amountRaw);
-      if (amountRaw !== '' && (!Number.isFinite(amountNum) || amountNum < 0)) {
-        setError('Nominal E-Payment tidak valid');
-        return;
-      }
-      const remainder =
-        amountNum == null ? 0 : Math.max(0, finalAmountNum - amountNum);
-      if (amountNum != null && amountNum > finalAmountNum) {
-        setError('Nominal E-Payment tidak boleh melebihi total tagihan');
-        return;
-      }
-      if (amountNum != null && amountNum > 0 && amountNum < finalAmountNum) {
-        if (!paymentForm.secondary_payment_method_id) {
-          setError('Sisa pembayaran wajib memilih metode lain');
-          return;
-        }
-        epaymentPayload = amountNum;
-        secondaryPayload = Number(paymentForm.secondary_payment_method_id);
-      } else {
-        epaymentPayload = null;
-        secondaryPayload = null;
-      }
-      void remainder;
-    }
-
-    if (
-      !savingAsCollaboration &&
-      paymentForm.payment_status === 'lunas' &&
-      paymentProofs.length < 1
-    ) {
-      setError('Unggah bukti pembayaran terlebih dahulu sebelum menandai lunas');
-      return;
-    }
-    setPaymentSaving(true);
-    setError('');
-    try {
-      await api.patch(`/pos-transactions/${id}/payment`, {
-        payment_method_id: Number(paymentForm.payment_method_id),
-        payment_status: savingAsCollaboration ? 'lunas' : paymentForm.payment_status,
-        epayment_amount: savingAsEpayment ? epaymentPayload : null,
-        secondary_payment_method_id: savingAsEpayment ? secondaryPayload : null,
-      });
-      await loadData();
-    } catch (err) {
-      setError(err.response?.data?.message || 'Gagal menyimpan pembayaran');
-    } finally {
-      setPaymentSaving(false);
-    }
-  };
-
   const handlePaymentProofsSelected = async (event) => {
     const files = Array.from(event.target.files || []).filter((file) => /^image\//.test(file.type));
     event.target.value = '';
@@ -1527,6 +1384,12 @@ export default function PosTransactionDetailPage() {
               ) : null}
             </div>
             <div className="sm:col-span-2 space-y-3">
+              {isCompensationApplied && (
+                <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                  Promo & diskon tidak berlaku saat Compensation. Akan berlaku lagi jika metode
+                  pembayaran diganti.
+                </p>
+              )}
               <div className="grid gap-3 sm:grid-cols-2">
                 <label className="block space-y-1">
                   <span className="text-xs uppercase tracking-wide text-slate-400">Promo</span>
@@ -1733,45 +1596,37 @@ export default function PosTransactionDetailPage() {
             </div>
             <div>
               <p className="text-xs uppercase tracking-wide text-slate-400">Pembayaran</p>
-              {transaction.secondary_payment_method_id &&
-              transaction.epayment_amount != null ? (
-                <div className="mt-1 space-y-1">
-                  <p className="font-semibold text-slate-900">
-                    E-Payment: {formatCurrency(Number(transaction.epayment_amount || 0))}
+              <p className="mt-1 font-semibold text-slate-900">
+                {transaction.payment_method?.label ||
+                  transaction.payment_method?.name ||
+                  'Belum dipilih'}
+              </p>
+              {isCompensationApplied && (
+                <div className="mt-2 space-y-1 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs text-amber-900">
+                  <p>
+                    <span className="font-semibold">Alasan:</span>{' '}
+                    {transaction.compensation_reason || '-'}
                   </p>
-                  <p className="font-semibold text-slate-900">
-                    {transaction.secondary_payment_method?.label ||
-                      transaction.secondary_payment_method?.name ||
-                      'Metode sisa'}
-                    :{' '}
-                    {formatCurrency(
-                      Number(
-                        transaction.payment_remainder_amount != null
-                          ? transaction.payment_remainder_amount
-                          : Math.max(
-                              0,
-                              Number(transaction.final_amount || 0) -
-                                Number(transaction.epayment_amount || 0)
-                            )
-                      )
-                    )}
+                  <p className="whitespace-pre-line">
+                    <span className="font-semibold">Kronologi:</span>{' '}
+                    {transaction.compensation_chronology || '-'}
                   </p>
+                  {transaction.compensation_complaint_id && (
+                    <p>
+                      <span className="font-semibold">Komplain:</span>{' '}
+                      {transaction.compensation_complaint_name} · Nota{' '}
+                      {transaction.compensation_complaint_nota} ·{' '}
+                      {transaction.compensation_complaint_outlet || '-'}
+                    </p>
+                  )}
                 </div>
-              ) : (
-                <p className="mt-1 font-semibold text-slate-900">
-                  {transaction.payment_method?.label ||
-                    transaction.payment_method?.name ||
-                    'Belum dipilih'}
-                </p>
               )}
               <span
                 className={`mt-1 inline-flex rounded-full border px-2 py-0.5 text-[11px] font-semibold ${
-                  transaction.payment_status === 'lunas'
-                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                    : 'border-amber-200 bg-amber-50 text-amber-700'
+                  getPaymentStatusBadge(transaction.payment_status).className
                 }`}
               >
-                {transaction.payment_status === 'lunas' ? 'Lunas' : 'Belum lunas'}
+                {getPaymentStatusBadge(transaction.payment_status).label}
               </span>
               {transaction.payment_settled_date ? (
                 <p className="mt-1 text-xs text-slate-500">
@@ -1785,207 +1640,22 @@ export default function PosTransactionDetailPage() {
             </div>
           </div>
 
-          {canEditPayment && (
-            <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-4 space-y-4">
-              <div>
-                <p className="text-sm font-semibold text-slate-900">Ubah Pembayaran</p>
-                <p className="mt-1 text-xs text-slate-500">
-                  Metode dan status dapat diubah. Status lunas wajib punya minimal 1 bukti, kecuali
-                  Collaboration (otomatis lunas · total Rp 0 · tanpa bukti). Tanggal pelunasan diisi
-                  otomatis saat ditandai lunas.
-                </p>
-              </div>
-              <div className="grid gap-4 lg:grid-cols-2">
-                <div className="space-y-4">
-                  <PaymentMethodPicker
-                    paymentMethods={paymentMethods}
-                    value={paymentForm.payment_method_id}
-                    onChange={handlePaymentMethodChange}
-                  />
-                  {activePaymentGroup === 'Collaboration' && selectedPaymentMethod && (
-                    <p className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800">
-                      Collaboration · pencatatan saja · total Rp 0 · otomatis lunas tanpa bukti
-                    </p>
-                  )}
-                  {isEpaymentPayment && (
-                    <div className="space-y-3 rounded-xl border border-indigo-100 bg-indigo-50/60 p-3">
-                      <p className="text-xs text-indigo-800">
-                        Isi nominal E-Payment; sisanya pilih metode lain (maks. 2 metode). Kosongkan
-                        atau isi penuh total untuk bayar 100% E-Payment.
-                      </p>
-                      <label className="block space-y-1.5">
-                        <span className="text-xs font-semibold text-slate-600">
-                          Nominal E-Payment
-                        </span>
-                        <input
-                          type="number"
-                          min="0"
-                          step="1"
-                          value={paymentForm.epayment_amount}
-                          onChange={(e) =>
-                            setPaymentForm((prev) => ({
-                              ...prev,
-                              epayment_amount: e.target.value,
-                              ...(Number(e.target.value) >= finalAmountNum ||
-                              e.target.value === ''
-                                ? {
-                                    secondary_payment_group: '',
-                                    secondary_payment_method_id: '',
-                                  }
-                                : {}),
-                            }))
-                          }
-                          placeholder={String(finalAmountNum || 0)}
-                          className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm"
-                        />
-                      </label>
-                      <p className="text-xs text-slate-600">
-                        Sisa:{' '}
-                        <span className="font-bold text-slate-900">
-                          {formatCurrency(
-                            paymentRemainderNum == null ? finalAmountNum : paymentRemainderNum
-                          )}
-                        </span>
-                        {paymentForm.epayment_amount === '' ? ' (belum diisi → full E-Payment)' : ''}
-                      </p>
-                      {paymentRemainderNum != null && paymentRemainderNum > 0 && (
-                        <div className="space-y-2">
-                          <p className="text-xs font-semibold text-slate-600">Metode sisa</p>
-                          <PaymentMethodPicker
-                            paymentMethods={paymentMethods}
-                            value={paymentForm.secondary_payment_method_id}
-                            onChange={handleSecondaryPaymentMethodChange}
-                            excludeGroups={['E-Payment', 'Collaboration']}
-                            tone="indigo"
-                          />
-                        </div>
-                      )}
-                    </div>
-                  )}
-                  <label className="block space-y-1.5">
-                    <span className="text-xs font-semibold text-slate-600">Status pembayaran</span>
-                    {isCollaborationPayment ? (
-                      <p className="rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-700">
-                        Otomatis lunas (Collaboration)
-                      </p>
-                    ) : (
-                      <select
-                        value={paymentForm.payment_status}
-                        onChange={(e) =>
-                          setPaymentForm((prev) => ({ ...prev, payment_status: e.target.value }))
-                        }
-                        className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm"
-                      >
-                        <option value="belum_lunas">Belum lunas</option>
-                        <option value="lunas">Lunas</option>
-                      </select>
-                    )}
-                    {!isCollaborationPayment &&
-                      paymentForm.payment_status === 'lunas' &&
-                      paymentProofs.length < 1 && (
-                        <p className="text-xs text-amber-700">
-                          Unggah bukti dulu sebelum menandai lunas.
-                        </p>
-                      )}
-                  </label>
-                  <button
-                    type="button"
-                    disabled={
-                      paymentSaving ||
-                      !paymentForm.payment_method_id ||
-                      (!isCollaborationPayment &&
-                        paymentForm.payment_status === 'lunas' &&
-                        paymentProofs.length < 1) ||
-                      (isEpaymentPayment &&
-                        paymentRemainderNum != null &&
-                        paymentRemainderNum > 0 &&
-                        !paymentForm.secondary_payment_method_id)
-                    }
-                    onClick={handleSavePayment}
-                    className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
-                  >
-                    <Save className="h-4 w-4" />
-                    {paymentSaving ? 'Menyimpan...' : 'Simpan pembayaran'}
-                  </button>
-                </div>
-
-                <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <p className="text-sm font-semibold text-slate-900">Bukti pembayaran</p>
-                      <p className="text-xs text-slate-500">
-                        Lampiran transfer/EDC/tunai/QRIS · {paymentProofs.length}/10
-                      </p>
-                    </div>
-                    <div>
-                      <input
-                        ref={paymentProofFileInputRef}
-                        type="file"
-                        accept="image/*"
-                        multiple
-                        className="hidden"
-                        onChange={handlePaymentProofsSelected}
-                      />
-                      <button
-                        type="button"
-                        disabled={!canUploadPaymentProofs || paymentProofUploading}
-                        onClick={() => paymentProofFileInputRef.current?.click()}
-                        className="inline-flex h-9 items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 text-sm font-semibold text-slate-800 shadow-sm disabled:cursor-not-allowed disabled:opacity-50"
-                      >
-                        <ImagePlus className="h-4 w-4" />
-                        {paymentProofUploading ? 'Mengunggah...' : 'Tambah bukti'}
-                      </button>
-                    </div>
-                  </div>
-                  {paymentProofs.length === 0 ? (
-                    <p className="text-sm text-slate-500">Belum ada bukti pembayaran.</p>
-                  ) : (
-                    <div className="grid grid-cols-2 gap-2">
-                      {paymentProofs.map((photo) => (
-                        <div
-                          key={photo.id}
-                          className="relative overflow-hidden rounded-xl border border-slate-200 bg-slate-50"
-                        >
-                          <button
-                            type="button"
-                            disabled={paymentProofUploading}
-                            onClick={() => handleDeletePaymentProof(photo.id)}
-                            className="absolute right-1.5 top-1.5 z-[1] inline-flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-white shadow-lg disabled:opacity-60"
-                            aria-label="Hapus bukti pembayaran"
-                          >
-                            <X className="h-3.5 w-3.5" />
-                          </button>
-                          {paymentPreviewMap[String(photo.id)] ? (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                openPhotoPreview(
-                                  paymentPreviewMap[String(photo.id)],
-                                  'Bukti Pembayaran'
-                                )
-                              }
-                              aria-label="Preview bukti pembayaran"
-                              className="block w-full cursor-pointer"
-                            >
-                              <img
-                                src={paymentPreviewMap[String(photo.id)]}
-                                alt="Bukti pembayaran"
-                                className="h-28 w-full object-cover"
-                              />
-                            </button>
-                          ) : (
-                            <div className="flex h-28 w-full items-center justify-center text-xs text-slate-400">
-                              Memuat...
-                            </div>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
-          )}
+          <PosPaymentPanel
+            transaction={transaction}
+            payments={payments}
+            draftProofs={paymentProofs}
+            paymentMethods={paymentMethods}
+            previewMap={paymentPreviewMap}
+            onOpenPreview={openPhotoPreview}
+            proofUploading={paymentProofUploading}
+            proofFileInputRef={paymentProofFileInputRef}
+            onProofsSelected={handlePaymentProofsSelected}
+            onDeleteProof={handleDeletePaymentProof}
+            onPaymentChanged={loadData}
+            setError={setError}
+            canEdit={canEditPayment}
+            pricingPending={pendingTotals}
+          />
 
           {!isHistoryEntry && (
           <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-4 space-y-4">
@@ -2543,60 +2213,6 @@ export default function PosTransactionDetailPage() {
         </section>
         )}
       </div>
-
-      {!canEditPayment && (
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h2 className="text-lg font-semibold text-slate-900">Bukti Pembayaran</h2>
-            <p className="mt-1 text-sm text-slate-500">
-              Lampiran bukti transfer/EDC/tunai · {paymentProofs.length}/10
-            </p>
-          </div>
-        </div>
-
-        <div className="mt-4">
-          {paymentProofs.length === 0 ? (
-            <p className="text-sm text-slate-500">Belum ada bukti pembayaran.</p>
-          ) : (
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
-              {paymentProofs.map((photo) => (
-                <div
-                  key={photo.id}
-                  className="relative overflow-hidden rounded-xl border border-slate-200 bg-slate-50"
-                >
-                  {paymentPreviewMap[String(photo.id)] ? (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        openPhotoPreview(paymentPreviewMap[String(photo.id)], 'Bukti Pembayaran')
-                      }
-                      aria-label="Preview bukti pembayaran"
-                      className="block w-full cursor-pointer"
-                    >
-                      <img
-                        src={paymentPreviewMap[String(photo.id)]}
-                        alt="Bukti pembayaran"
-                        className="h-36 w-full object-cover"
-                      />
-                    </button>
-                  ) : (
-                    <div className="flex h-36 w-full items-center justify-center text-xs text-slate-400">
-                      Memuat...
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-        {transaction.status === 'Cancelled' && (
-          <p className="mt-3 text-xs text-amber-700">
-            Transaction cancelled — payment proof upload is disabled.
-          </p>
-        )}
-      </section>
-      )}
 
       <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
         <div className="flex flex-wrap items-start justify-between gap-3">

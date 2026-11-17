@@ -1,6 +1,7 @@
 import cleanoxPool from '../../shared/db/cleanox.js';
 import { normalizeCoretPrice } from '../../shared/utils/posServicePrice.js';
 import { paymentMethodGroupFieldSql } from '../../shared/utils/posCollaborationPayment.js';
+import { searchComplaints } from '../../shared/utils/posComplaints.js';
 
 const DURATION_UNITS = new Set(['jam', 'hari', 'minggu', 'bulan']);
 const STATUS_VALUES = new Set(['Aktif', 'Nonaktif']);
@@ -610,6 +611,15 @@ export const listPaymentMethods = async (req, res) => {
   } catch (error) {
     console.error('[pos-master/listPaymentMethods]', error.message);
     return res.status(500).json({ message: 'Gagal mengambil metode pembayaran' });
+  }
+};
+
+export const listComplaints = async (req, res) => {
+  try {
+    return res.json({ data: await searchComplaints(req.query.search) });
+  } catch (error) {
+    console.error('[pos-master/listComplaints]', error.message);
+    return res.status(502).json({ message: 'Data komplain tidak dapat diakses' });
   }
 };
 

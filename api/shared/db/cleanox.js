@@ -55,6 +55,20 @@ export const cleanoxSmartlinkPool = mysql.createPool({
   ssl: { rejectUnauthorized: false },
 });
 
+// Baca-saja ke database myWaschen (data komplain). Variabel khusus bila ada, kalau tidak memakai kredensial utama
+// seperti di backend-superapp.
+export const myWaschenPool = mysql.createPool({
+  host: process.env.DB_HOST_MY_WASCHEN || process.env.DB_HOST,
+  port: Number(process.env.DB_PORT_MY_WASCHEN || process.env.DB_PORT) || 3306,
+  user: process.env.DB_USER_MY_WASCHEN || process.env.DB_USER,
+  password: process.env.DB_PASS_MY_WASCHEN || process.env.DB_PASS,
+  database: process.env.DB_NAME_MY_WASCHEN || 'myWaschen',
+  waitForConnections: true,
+  connectionLimit: 5,
+  timezone: '+07:00',
+  ssl: { rejectUnauthorized: false },
+});
+
 export default cleanoxPool;
 
 

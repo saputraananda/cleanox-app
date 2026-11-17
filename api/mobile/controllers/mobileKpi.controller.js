@@ -2,8 +2,8 @@ import cleanoxPool from '../../shared/db/cleanox.js';
 import { getActiveCutoffPeriod, cutoffStart, cutoffEnd } from '../../shared/utils/posCutoffPeriod.js';
 
 const TARGET_HOURS_PER_MONTH = 208;
-const DURATION_PICKUP_MENIT = 30;
-const DURATION_PENGANTARAN_MENIT = 30;
+const DURATION_PICKUP_MENIT = 15;
+const DURATION_PENGANTARAN_MENIT = 15;
 const DEFAULT_CUCI_JEMUR_MENIT = 45;
 const DEFAULT_PACKING_MENIT = 15;
 const DEFAULT_TOTAL_MENIT = 45;
@@ -167,24 +167,23 @@ export const getMyKpi = async (req, res) => {
         const pPengantaran = String(row.pengantaran_by || '').toLowerCase();
         const empLower = employeeName.toLowerCase().trim();
 
-        const delayMins = s?.delay_time_menit != null ? Number(s.delay_time_menit) : 15;
         if (pPickup.includes(empLower)) {
-          waschenMinutes += DURATION_PICKUP_MENIT + delayMins;
+          waschenMinutes += DURATION_PICKUP_MENIT;
           isMatched = true;
         }
         if (pCuciJemur.includes(empLower)) {
           const cuciMenit = s?.durasi_cuci_menit != null ? Number(s.durasi_cuci_menit) : 30;
           const jemurMenit = s?.durasi_jemur_menit != null ? Number(s.durasi_jemur_menit) : 15;
-          waschenMinutes += ((cuciMenit + jemurMenit) || DEFAULT_CUCI_JEMUR_MENIT) + delayMins;
+          waschenMinutes += (cuciMenit + jemurMenit) || DEFAULT_CUCI_JEMUR_MENIT;
           isMatched = true;
         }
         if (pPacking.includes(empLower)) {
           const packingMenit = s?.durasi_packing_menit != null ? Number(s.durasi_packing_menit) : DEFAULT_PACKING_MENIT;
-          waschenMinutes += packingMenit + delayMins;
+          waschenMinutes += packingMenit;
           isMatched = true;
         }
         if (pPengantaran.includes(empLower)) {
-          waschenMinutes += DURATION_PENGANTARAN_MENIT + delayMins;
+          waschenMinutes += DURATION_PENGANTARAN_MENIT;
           isMatched = true;
         }
 

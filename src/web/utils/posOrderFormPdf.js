@@ -11,7 +11,7 @@ import {
   isMeterPricingPending,
   transactionHasMeterPending,
 } from './posMeterServices.js';
-import { buildTotalsSummary } from './posPendingTotals.js';
+import { buildTotalsSummary, COMPENSATION_ROW_LABEL } from './posPendingTotals.js';
 import {
   formatMoney,
   wrap,
@@ -723,17 +723,20 @@ export async function downloadPosOrderFormPdf({
 
   const transportAmount = Number(transaction.shipping_cost || transaction.transport_fee || 0);
   const discountAmount = Number(transaction.discount_total || transaction.discount_amount || 0);
+  const compensationAmount = Number(transaction.compensation_amount || 0);
 
   // Pastikan ada ruang cukup untuk ringkasan Totals
   const totalBoxH = 7.8;
   let totalsNeededH = totalBoxH + 3.2;
-  if (transportAmount > 0 || discountAmount > 0) totalsNeededH += 4.5;
+  if (transportAmount > 0 || discountAmount > 0 || compensationAmount > 0) totalsNeededH += 4.5;
   if (transportAmount > 0) totalsNeededH += 4.5;
   if (discountAmount > 0) totalsNeededH += 4.5;
+  if (compensationAmount > 0) totalsNeededH += 4.5;
+  totalsNeededH += summary.afterTotalRows.length * 4.5;
   ensurePageSpace(totalsNeededH);
 
   // Subtotal row
-  if (transportAmount > 0 || discountAmount > 0) {
+  if (transportAmount > 0 || discountAmount > 0 || compensationAmount > 0) {
     applyFont(doc, 'normal', 7.4);
     doc.setTextColor(...COLOR_TEXT_SUBTOTAL);
     doc.text('Subtotal', summaryLabelX, y + 2.5, { align: 'right' });
@@ -754,12 +757,22 @@ export async function downloadPosOrderFormPdf({
 
   // Diskon row
   if (discountAmount > 0) {
-    const promoName = transaction.promo_name || 'promo';
+    const promoName = transaction.promo_name_snapshot || transaction.discount_name_snapshot || 'promo';
     applyFont(doc, 'normal', 7.4);
     doc.setTextColor(...COLOR_TEXT_SUBTOTAL);
     doc.text(`Diskon [${promoName}]`, summaryLabelX, y + 2.5, { align: 'right' });
     doc.setTextColor(220, 38, 38);
     doc.text(`- ${formatMoney(discountAmount)}`, summaryValueX, y + 2.5, { align: 'right' });
+    y += 4.5;
+  }
+
+  // Potongan Compensation row
+  if (compensationAmount > 0) {
+    applyFont(doc, 'normal', 7.4);
+    doc.setTextColor(...COLOR_TEXT_SUBTOTAL);
+    doc.text(COMPENSATION_ROW_LABEL, summaryLabelX, y + 2.5, { align: 'right' });
+    doc.setTextColor(220, 38, 38);
+    doc.text(`- ${formatMoney(compensationAmount)}`, summaryValueX, y + 2.5, { align: 'right' });
     y += 4.5;
   }
 
@@ -773,6 +786,16 @@ export async function downloadPosOrderFormPdf({
   doc.text(formatMoney(summary.totalAmount), summaryValueX, y + 5.8, { align: 'right' });
 
   y += totalBoxH + 3.2;
+
+  // Nota DP: Terbayar dan Sisa tagihan di bawah TOTAL
+  for (const row of summary.afterTotalRows) {
+    applyFont(doc, 'normal', 7.4);
+    doc.setTextColor(...COLOR_TEXT_SUBTOTAL);
+    doc.text(row.label, summaryLabelX, y + 0.5, { align: 'right' });
+    doc.setTextColor(...COLOR_TEXT_MAIN);
+    doc.text(formatMoney(row.amount), summaryValueX, y + 0.5, { align: 'right' });
+    y += 4.5;
+  }
 
   // ── 5. KOTAK CATATAN HARGA (Spesifikasi Baris 16) ──────────────────────────
   const disclaimerH = 9.2;
