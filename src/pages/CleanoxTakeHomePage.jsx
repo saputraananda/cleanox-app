@@ -38,6 +38,9 @@ import {
 import Swal from 'sweetalert2';
 import api from '../utils/api.js';
 import { getToken, getUser } from '../utils/auth.js';
+import { compressImageClient } from '../utils/clientImageCompressor.js';
+
+const MAX_PHOTO_BYTES = 5 * 1024 * 1024; // batas server cleanox-app
 
 /* ── Helpers ───────────────────────────────────────────── */
 const fmtDate = (dt) => {
@@ -494,7 +497,19 @@ function TrackingModal({ show, onClose, row, canUpdate, onStageUpdated, onPhotoP
       const formData = new FormData();
       formData.append('workers', JSON.stringify(form.employees));
       if (form.timestamp) formData.append('timestamp', form.timestamp);
-      if (photoFiles[stageKey]) formData.append('photo', photoFiles[stageKey]);
+      const selectedPhoto = photoFiles[stageKey];
+      if (selectedPhoto) {
+        const photoToUpload = await compressImageClient(selectedPhoto);
+        if (photoToUpload.size > MAX_PHOTO_BYTES) {
+          Swal.fire({
+            icon: 'error',
+            title: 'Foto Terlalu Besar',
+            text: 'Ukuran foto masih di atas 5 MB setelah dikecilkan. Gunakan foto beresolusi lebih rendah.',
+          });
+          return;
+        }
+        formData.append('photo', photoToUpload);
+      }
 
       const { data } = await api.post(`/cleanox-takehome/${txId}/stages/${stageKey}`, formData, {
         headers: { 'Content-Type': 'multipart/form-data' },
