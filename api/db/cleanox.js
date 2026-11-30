@@ -63,6 +63,18 @@ export const cleanoxSmartlinkPool = mysql.createPool({
   ssl: { rejectUnauthorized: false },
 });
 
+export const waschenPool = mysql.createPool({
+  host: process.env.DB_HOST_WASCHEN,
+  port: Number(process.env.DB_PORT_WASCHEN) || 3306,
+  user: process.env.DB_USER_WASCHEN,
+  password: process.env.DB_PASS_WASCHEN,
+  database: process.env.DB_NAME_WASCHEN,
+  waitForConnections: true,
+  connectionLimit: 10,
+  timezone: '+07:00',
+  ssl: { rejectUnauthorized: false },
+});
+
 export default cleanoxPool;
 
 

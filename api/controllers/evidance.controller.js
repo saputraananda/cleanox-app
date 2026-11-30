@@ -3,9 +3,9 @@ import fs from 'fs';
 import { fileURLToPath } from 'url';
 import multer from 'multer';
 import sharp from 'sharp';
-import cleanoxPool from '../db/cleanox.js';
+import { waschenPool } from '../db/cleanox.js';
 
-const TRANSAKSI_TABLE = 'tr_rekap_transaksi_reguler_waschen';
+const TRANSAKSI_TABLE = 'tr_cleanox_by_waschen';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -27,10 +27,10 @@ const ALLOWED_STAGES = ['pickup', 'cuci_jemur', 'packing', 'pengantaran'];
 
 /* ── DB column mapping ────────────────────────────────── */
 const DB_COLS = {
-  pickup:      { file: 'pickup_evidance_file',  path: 'pickup_evidance_path'  },
-  cuci_jemur:  { file: 'cuci_jemur_file',       path: 'cuci_jemur_path'       },
-  packing:     { file: 'packing_evidance_file', path: 'packing_evidance_path' },
-  pengantaran: { file: 'pengantaran_file',      path: 'pengantaran_path'      },
+  pickup:      { file: 'pickup_photo_file',      path: 'pickup_photo_path'      },
+  cuci_jemur:  { file: 'cuci_jemur_photo_file',  path: 'cuci_jemur_photo_path'  },
+  packing:     { file: 'packing_photo_file',     path: 'packing_photo_path'     },
+  pengantaran: { file: 'pengantaran_photo_file', path: 'pengantaran_photo_path' },
 };
 
 /* ── Multer config (memory storage for compression) ──── */
@@ -85,8 +85,8 @@ export const uploadEvidance = async (req, res) => {
 
     // Fetch row metadata for filename + existence check
     const cols = DB_COLS[stage];
-    const [[row]] = await cleanoxPool.query(
-      `SELECT id, no_nota, ${cols.file} AS old_file, ${cols.path} AS old_path
+    const [[row]] = await waschenPool.query(
+      `SELECT id, order_no, ${cols.file} AS old_file, ${cols.path} AS old_path
        FROM ${TRANSAKSI_TABLE} WHERE id = ?`,
       [id]
     );
@@ -110,7 +110,7 @@ export const uploadEvidance = async (req, res) => {
         .replace(/\s+/g, '_')
         .slice(0, 60);
 
-    const noNota   = slug(row.no_nota);
+    const noNota   = slug(row.order_no);
     const itemId   = String(id);
     const safeName = `${stage}_${noNota}_${itemId}${ext}`;
     const filePath = path.join(UPLOAD_BASE, safeName);
@@ -128,7 +128,7 @@ export const uploadEvidance = async (req, res) => {
     const relativePath = `/evidance/file/${safeName}`;
 
     // Update DB
-    await cleanoxPool.query(
+    await waschenPool.query(
       `UPDATE ${TRANSAKSI_TABLE} SET ${cols.file} = ?, ${cols.path} = ?, updated_at = NOW() WHERE id = ?`,
       [safeName, relativePath, id]
     );
@@ -157,7 +157,7 @@ export const deleteEvidance = async (req, res) => {
   const cols = DB_COLS[stage];
 
   try {
-    const [[row]] = await cleanoxPool.query(
+    const [[row]] = await waschenPool.query(
       `SELECT ${cols.file} AS filename FROM ${TRANSAKSI_TABLE} WHERE id = ?`,
       [id]
     );
@@ -170,7 +170,7 @@ export const deleteEvidance = async (req, res) => {
     }
 
     // Clear DB columns
-    await cleanoxPool.query(
+    await waschenPool.query(
       `UPDATE ${TRANSAKSI_TABLE} SET ${cols.file} = NULL, ${cols.path} = NULL, updated_at = NOW() WHERE id = ?`,
       [id]
     );

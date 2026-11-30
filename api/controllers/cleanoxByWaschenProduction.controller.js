@@ -1,6 +1,82 @@
-import cleanoxPool, { aloraPool } from '../db/cleanox.js';
+import cleanoxPool, { aloraPool, waschenPool } from '../db/cleanox.js';
 
-const TRANSAKSI_TABLE = 'tr_rekap_transaksi_reguler_waschen';
+const ITEM_TABLE = 'tr_cleanox_by_waschen';
+
+/* Nama outlet POS (mst_outlet) disamakan dengan nama lama supaya filter outlet & notifikasi WhatsApp tetap cocok */
+const OUTLET_NAME_BY_ID = {
+  1: 'Waschen Laundry Raffles Hills',
+  2: 'Waschen Citra Grand',
+  3: 'Waschen Laundry Legenda Wisata',
+  4: 'Waschen Laundry Canadian',
+  5: 'Waschen Laundry Kota Wisata',
+};
+const OUTLET_SQL = `(CASE c.outlet_id ${Object.entries(OUTLET_NAME_BY_ID)
+  .map(([id, name]) => `WHEN ${Number(id)} THEN '${name}'`)
+  .join(' ')} ELSE c.outlet_name END)`;
+
+const ITEM_FROM_SQL = `${ITEM_TABLE} c
+  LEFT JOIN tr_transaction t ON t.id = c.transaction_id
+  LEFT JOIN tr_transaction_detail d ON d.id = c.transaction_detail_id`;
+
+/* Status pembayaran lama hanya 'Lunas' / 'Belum Lunas'; tagihan = sisa (grand_total - paid_amount) */
+const PAYMENT_FIELDS_SQL = `CASE WHEN t.payment_status = 'Lunas' THEN 'Lunas' ELSE 'Belum Lunas' END AS pembayaran,
+  GREATEST(COALESCE(t.grand_total, 0) - COALESCE(t.paid_amount, 0), 0) AS total_tagihan`;
+
+/* Kolom tabel baru di-alias ke nama kolom lama agar bentuk respons API tidak berubah */
+const LIST_FIELDS_SQL = `
+  c.id,
+  ${OUTLET_SQL} AS outlet,
+  c.order_no AS no_nota,
+  c.customer_name AS customer_nama,
+  c.service_name AS nama_item,
+  d.condition_notes AS keterangan,
+  c.on_hold,
+  c.is_continue AS isContinue,
+  c.qty AS jumlah,
+  c.unit AS satuan_item,
+  c.received_at AS tgl_terima,
+  t.estimated_finished_at AS tgl_selesai,
+  c.status,
+  c.pickup_by, c.pickup_at,
+  c.cuci_jemur_by, c.cuci_jemur_at,
+  c.cuci_jemur_deadline_at,
+  c.packing_by, c.packing_at,
+  c.pengantaran_by, c.pengantaran_at,
+  c.updated_by,
+  c.updated_at`;
+
+const TRACKING_FIELDS_SQL = `${LIST_FIELDS_SQL},
+  c.customer_phone AS customer_telepon,
+  c.customer_address AS alamat_customer,
+  c.continue_by,
+  c.continue_note AS catatan_cuci_jemur,
+  c.cleanox_note AS catatan_by_cleanox,
+  ${PAYMENT_FIELDS_SQL},
+  c.pickup_photo_file AS pickup_evidance_file,
+  c.pickup_photo_path AS pickup_evidance_path,
+  c.cuci_jemur_photo_file AS cuci_jemur_file,
+  c.cuci_jemur_photo_path AS cuci_jemur_path,
+  c.packing_photo_file AS packing_evidance_file,
+  c.packing_photo_path AS packing_evidance_path,
+  c.pengantaran_photo_file AS pengantaran_file,
+  c.pengantaran_photo_path AS pengantaran_path`;
+
+const ITEM_SUMMARY_SQL = `
+  c.id,
+  c.order_no AS no_nota,
+  c.service_name AS nama_item,
+  c.on_hold,
+  c.is_continue AS isContinue,
+  c.continue_by,
+  c.continue_note AS catatan_cuci_jemur,
+  c.cuci_jemur_deadline_at,
+  c.status`;
+
+/* "Tgl selesai" lama = estimasi selesai di POS (tr_transaction.estimated_finished_at) */
+const DATE_FIELD_SQL = {
+  tgl_terima: 'c.received_at',
+  tgl_selesai: 't.estimated_finished_at',
+};
 
 /* WhatsApp cabang */
 const OUTLET_NUMBER = {
@@ -273,19 +349,19 @@ export async function runPengantaranNotificationScheduler() {
     // Find items where:
     // - pengantaran_at is NOT NULL
     // - pengantaran_at + delay <= NOW()
-    // - notifikasi_pengantaran_sent_at IS NULL (not yet notified)
+    // - notif_pengantaran_sent_at IS NULL (not yet notified)
     // - pengantaran_at >= NOTIF_START_CUTOFF (hanya data setelah 16:40 WIB 4 Mei 2026)
-    const [rows] = await cleanoxPool.query(
+    const [rows] = await waschenPool.query(
       `SELECT
-        id, no_nota, customer_nama, customer_telepon, nama_item, outlet,
-        total_tagihan, pembayaran, pengantaran_at
-       FROM ${TRANSAKSI_TABLE}
-       WHERE pengantaran_at IS NOT NULL
-         AND DATE_ADD(pengantaran_at, INTERVAL ? MINUTE) <= NOW()
-         AND pengantaran_at >= ?
-         AND notifikasi_pengantaran_sent_at IS NULL
-         AND (LOWER(COALESCE(nama_item,'')) LIKE '%cleanox%'
-           OR LOWER(COALESCE(nama_item,'')) LIKE '%karpet%')
+        c.id, c.order_no AS no_nota, c.customer_name AS customer_nama, c.customer_phone AS customer_telepon,
+        c.service_name AS nama_item, ${OUTLET_SQL} AS outlet,
+        ${PAYMENT_FIELDS_SQL}, c.pengantaran_at
+       FROM ${ITEM_FROM_SQL}
+       WHERE c.pengantaran_at IS NOT NULL
+         AND DATE_ADD(c.pengantaran_at, INTERVAL ? MINUTE) <= NOW()
+         AND c.pengantaran_at >= ?
+         AND c.notif_pengantaran_sent_at IS NULL
+         AND c.source = 'POS'
        LIMIT 50`,
       [NOTIF_DELAY_MINUTES, NOTIF_START_CUTOFF]
     );
@@ -328,9 +404,9 @@ export async function runPengantaranNotificationScheduler() {
         // Mark all items in this no_nota as sent
         const ids = group.items.map((it) => it.id);
         if (ids.length > 0) {
-          await cleanoxPool.query(
-            `UPDATE ${TRANSAKSI_TABLE}
-             SET notifikasi_pengantaran_sent_at = NOW()
+          await waschenPool.query(
+            `UPDATE ${ITEM_TABLE}
+             SET notif_pengantaran_sent_at = NOW()
              WHERE id IN (${ids.map(() => '?').join(', ')})`,
             ids
           );
@@ -368,10 +444,10 @@ const FILTER_STATUS_VALUES = [...STATUS_VALUES, 'Tertunda'];
 /* ── Get distinct outlets ─────────────────────────────── */
 export const getOutlets = async (_req, res) => {
   try {
-    const [rows] = await cleanoxPool.query(
-      `SELECT DISTINCT outlet
-       FROM ${TRANSAKSI_TABLE}
-       WHERE outlet IS NOT NULL AND outlet <> ''
+    const [rows] = await waschenPool.query(
+      `SELECT DISTINCT ${OUTLET_SQL} AS outlet
+       FROM ${ITEM_TABLE} c
+       WHERE c.outlet_name IS NOT NULL AND c.outlet_name <> ''
        ORDER BY outlet`
     );
     return res.json({ outlets: rows.map((r) => r.outlet) });
@@ -433,21 +509,20 @@ export const getData = async (req, res) => {
   const limitNum = Math.min(200, Math.max(1, parseInt(limit, 10)));
   const offset = (pageNum - 1) * limitNum;
 
-  const dateFieldSafe = date_field === 'tgl_selesai' ? 'tgl_selesai' : 'tgl_terima';
-  const SORT_WHITELIST = ['tgl_terima', 'tgl_selesai'];
-  const sortFieldSafe = SORT_WHITELIST.includes(sort_key) ? sort_key : dateFieldSafe;
+  const dateFieldSafe = date_field === 'tgl_selesai' ? DATE_FIELD_SQL.tgl_selesai : DATE_FIELD_SQL.tgl_terima;
+  const sortFieldSafe = Object.hasOwn(DATE_FIELD_SQL, sort_key) ? DATE_FIELD_SQL[sort_key] : dateFieldSafe;
   const sortDirSafe = sort_dir === 'asc' ? 'ASC' : 'DESC';
-  const outletWhere = outlet ? 'AND outlet = ?' : '';
+  const outletWhere = outlet ? `AND ${OUTLET_SQL} = ?` : '';
   const outletParams = outlet ? [outlet] : [];
   const dateParams = [date_start, date_end];
   const searchTerm = typeof search === 'string' ? search.trim().toLowerCase() : '';
   const searchWhere = searchTerm
     ? `AND (
-      LOWER(COALESCE(no_nota, '')) LIKE ?
-      OR LOWER(COALESCE(customer_nama, '')) LIKE ?
-      OR LOWER(COALESCE(outlet, '')) LIKE ?
-      OR LOWER(COALESCE(nama_item, '')) LIKE ?
-      OR LOWER(COALESCE(status, '')) LIKE ?
+      LOWER(COALESCE(c.order_no, '')) LIKE ?
+      OR LOWER(COALESCE(c.customer_name, '')) LIKE ?
+      OR LOWER(COALESCE(${OUTLET_SQL}, '')) LIKE ?
+      OR LOWER(COALESCE(c.service_name, '')) LIKE ?
+      OR LOWER(COALESCE(c.status, '')) LIKE ?
     )`
     : '';
   const searchParams = searchTerm ? Array(5).fill(`%${searchTerm}%`) : [];
@@ -460,58 +535,36 @@ export const getData = async (req, res) => {
   const statusParams = [];
   if (statusTokens.length > 0) {
     if (includeHold && statusList.length > 0) {
-      statusWhere = `AND ((status IN (${statusList.map(() => '?').join(', ')})) OR COALESCE(on_hold, 0) = 1 OR status = 'Tertunda')`;
+      statusWhere = `AND ((c.status IN (${statusList.map(() => '?').join(', ')})) OR COALESCE(c.on_hold, 0) = 1 OR c.status = 'Tertunda')`;
       statusParams.push(...statusList);
     } else if (includeHold) {
-      statusWhere = "AND (COALESCE(on_hold, 0) = 1 OR status = 'Tertunda')";
+      statusWhere = "AND (COALESCE(c.on_hold, 0) = 1 OR c.status = 'Tertunda')";
     } else if (statusList.length > 0) {
-      statusWhere = `AND status IN (${statusList.map(() => '?').join(', ')}) AND COALESCE(on_hold, 0) = 0`;
+      statusWhere = `AND c.status IN (${statusList.map(() => '?').join(', ')}) AND COALESCE(c.on_hold, 0) = 0`;
       statusParams.push(...statusList);
     }
   }
 
   const baseWhere = `
     DATE(${dateFieldSafe}) BETWEEN DATE(?) AND DATE(?)
-    AND (LOWER(COALESCE(nama_item,'')) LIKE '%cleanox%'
-      OR LOWER(COALESCE(nama_item,'')) LIKE '%karpet%')
-    AND LOWER(COALESCE(customer_nama,'')) NOT LIKE '%dummy%'
-    AND LOWER(COALESCE(customer_nama,'')) NOT LIKE '%test%'
-    AND LOWER(COALESCE(customer_nama,'')) NOT LIKE '%haji%'
-    AND LOWER(COALESCE(customer_nama,'')) NOT LIKE '%tni%'
-    AND LOWER(COALESCE(nama_item,'')) NOT LIKE '%haji%'
-    AND LOWER(COALESCE(nama_item,'')) NOT LIKE '%tni%'
+    AND LOWER(COALESCE(c.customer_name,'')) NOT LIKE '%dummy%'
+    AND LOWER(COALESCE(c.customer_name,'')) NOT LIKE '%test%'
+    AND LOWER(COALESCE(c.customer_name,'')) NOT LIKE '%haji%'
+    AND LOWER(COALESCE(c.customer_name,'')) NOT LIKE '%tni%'
+    AND LOWER(COALESCE(c.service_name,'')) NOT LIKE '%haji%'
+    AND LOWER(COALESCE(c.service_name,'')) NOT LIKE '%tni%'
     ${outletWhere}
     ${searchWhere}
     ${statusWhere}
   `;
 
-  const statsQuery = `SELECT COUNT(*) AS total FROM ${TRANSAKSI_TABLE} WHERE ${baseWhere}`;
+  const statsQuery = `SELECT COUNT(*) AS total FROM ${ITEM_FROM_SQL} WHERE ${baseWhere}`;
 
   const dataQuery = `
-    SELECT
-      id,
-      outlet,
-      no_nota,
-      customer_nama,
-      nama_item,
-      keterangan,
-      on_hold,
-      isContinue,
-      jumlah,
-      satuan_item,
-      tgl_terima,
-      tgl_selesai,
-      status,
-      pickup_by,    pickup_at,
-      cuci_jemur_by, cuci_jemur_at,
-      cuci_jemur_deadline_at,
-      packing_by,   packing_at,
-      pengantaran_by, pengantaran_at,
-      updated_by,
-      updated_at
-    FROM ${TRANSAKSI_TABLE}
+    SELECT ${LIST_FIELDS_SQL}
+    FROM ${ITEM_FROM_SQL}
     WHERE ${baseWhere}
-    ORDER BY ${sortFieldSafe} ${sortDirSafe}, no_nota DESC, nama_item
+    ORDER BY ${sortFieldSafe} ${sortDirSafe}, c.order_no DESC, c.service_name
     LIMIT ? OFFSET ?
   `;
 
@@ -519,8 +572,8 @@ export const getData = async (req, res) => {
 
   try {
     const [statsResult, dataResult] = await Promise.all([
-      cleanoxPool.query(statsQuery, params),
-      cleanoxPool.query(dataQuery, [...params, limitNum, offset]),
+      waschenPool.query(statsQuery, params),
+      waschenPool.query(dataQuery, [...params, limitNum, offset]),
     ]);
 
     const total = Number(statsResult[0][0]?.total || 0);
@@ -549,28 +602,10 @@ export const getTracking = async (req, res) => {
   }
 
   try {
-    const [rows] = await cleanoxPool.query(
-      `SELECT
-        id, no_nota, outlet, customer_nama, customer_telepon, alamat_customer, nama_item,
-        keterangan,
-        on_hold,
-        isContinue, continue_by, catatan_cuci_jemur,
-        jumlah, satuan_item,
-        total_tagihan, pembayaran,
-        tgl_terima, tgl_selesai, status,
-        pickup_by,    pickup_at,
-        cuci_jemur_by, cuci_jemur_at,
-        cuci_jemur_deadline_at,
-        packing_by,   packing_at,
-        pengantaran_by, pengantaran_at,
-        catatan_by_cleanox,
-        pickup_evidance_file, pickup_evidance_path,
-        cuci_jemur_file, cuci_jemur_path,
-        packing_evidance_file, packing_evidance_path,
-        pengantaran_file, pengantaran_path,
-        updated_by, updated_at
-      FROM ${TRANSAKSI_TABLE}
-      WHERE id = ?`,
+    const [rows] = await waschenPool.query(
+      `SELECT ${TRACKING_FIELDS_SQL}
+      FROM ${ITEM_FROM_SQL}
+      WHERE c.id = ?`,
       [id]
     );
 
@@ -593,14 +628,12 @@ export const getTracking = async (req, res) => {
     // Check if ALL items under same no_nota are fully complete (pengantaran_at filled)
     let all_nota_complete = false;
     if (row.no_nota) {
-      const [[notaStats]] = await cleanoxPool.query(
+      const [[notaStats]] = await waschenPool.query(
         `SELECT
           COUNT(*) AS total,
           SUM(CASE WHEN pengantaran_at IS NOT NULL THEN 1 ELSE 0 END) AS done
-         FROM ${TRANSAKSI_TABLE}
-         WHERE no_nota = ?
-           AND (LOWER(COALESCE(nama_item,'')) LIKE '%cleanox%'
-             OR LOWER(COALESCE(nama_item,'')) LIKE '%karpet%')`,
+         FROM ${ITEM_TABLE}
+         WHERE order_no = ?`,
         [row.no_nota]
       );
       const total = Number(notaStats?.total || 0);
@@ -647,8 +680,8 @@ export const updateTracking = async (req, res) => {
   const newStatus = stage;
 
   try {
-    const [[currentRow]] = await cleanoxPool.query(
-      `SELECT id, isContinue FROM ${TRANSAKSI_TABLE} WHERE id = ?`,
+    const [[currentRow]] = await waschenPool.query(
+      `SELECT id, is_continue AS isContinue FROM ${ITEM_TABLE} WHERE id = ?`,
       [id]
     );
 
@@ -678,8 +711,8 @@ export const updateTracking = async (req, res) => {
       updateParams.push(ts);
     }
 
-    const [result] = await cleanoxPool.query(
-      `UPDATE ${TRANSAKSI_TABLE}
+    const [result] = await waschenPool.query(
+      `UPDATE ${ITEM_TABLE}
        SET ${setClauses.join(', ')}
        WHERE id = ?`,
       [...updateParams, id]
@@ -690,8 +723,8 @@ export const updateTracking = async (req, res) => {
     }
 
     // Fetch updated row to get no_nota/nama_item for SSE payload
-    const [[updatedRow]] = await cleanoxPool.query(
-      `SELECT id, no_nota, nama_item, on_hold, isContinue, continue_by, catatan_cuci_jemur, cuci_jemur_deadline_at FROM ${TRANSAKSI_TABLE} WHERE id = ?`,
+    const [[updatedRow]] = await waschenPool.query(
+      `SELECT ${ITEM_SUMMARY_SQL} FROM ${ITEM_TABLE} c WHERE c.id = ?`,
       [id]
     );
 
@@ -750,14 +783,14 @@ export const clearTracking = async (req, res) => {
 
   // Also reset on_hold / isContinue if Cuci Jemur or earlier is cleared
   if (stageIdx <= 1) {
-    setClauses.push('on_hold = 0', 'isContinue = NULL', 'continue_by = NULL', 'catatan_cuci_jemur = NULL');
+    setClauses.push('on_hold = 0', 'is_continue = NULL', 'continue_by = NULL', 'continue_at = NULL', 'continue_note = NULL');
   }
 
   params.push(id);
 
   try {
-    const [result] = await cleanoxPool.query(
-      `UPDATE ${TRANSAKSI_TABLE} SET ${setClauses.join(', ')} WHERE id = ?`,
+    const [result] = await waschenPool.query(
+      `UPDATE ${ITEM_TABLE} SET ${setClauses.join(', ')} WHERE id = ?`,
       params
     );
 
@@ -765,8 +798,8 @@ export const clearTracking = async (req, res) => {
       return res.status(404).json({ message: 'Data tidak ditemukan' });
     }
 
-    const [[updatedRow]] = await cleanoxPool.query(
-      `SELECT id, no_nota, nama_item, on_hold, isContinue, continue_by, catatan_cuci_jemur, cuci_jemur_deadline_at, status FROM ${TRANSAKSI_TABLE} WHERE id = ?`,
+    const [[updatedRow]] = await waschenPool.query(
+      `SELECT ${ITEM_SUMMARY_SQL} FROM ${ITEM_TABLE} c WHERE c.id = ?`,
       [id]
     );
 
@@ -806,9 +839,9 @@ export const updateCatatan = async (req, res) => {
   const catatanValue = catatan !== undefined ? catatan : null;
 
   try {
-    const [result] = await cleanoxPool.query(
-      `UPDATE ${TRANSAKSI_TABLE}
-       SET catatan_by_cleanox = ?, updated_at = NOW()
+    const [result] = await waschenPool.query(
+      `UPDATE ${ITEM_TABLE}
+       SET cleanox_note = ?, updated_at = NOW()
        WHERE id = ?`,
       [catatanValue || null, id]
     );
@@ -836,24 +869,29 @@ export const requestOnHold = async (req, res) => {
   }
 
   try {
-    const [result] = await cleanoxPool.query(
-      `UPDATE ${TRANSAKSI_TABLE}
+    const holdBy = req.user?.name || req.user?.username || 'system';
+    const [result] = await waschenPool.query(
+      `UPDATE ${ITEM_TABLE}
        SET on_hold = 1,
-           isContinue = NULL,
+           is_continue = NULL,
            continue_by = NULL,
-           catatan_cuci_jemur = NULL,
+           continue_at = NULL,
+           continue_note = NULL,
+           hold_by = ?,
+           hold_at = NOW(),
            updated_by = ?,
            updated_at = NOW()
        WHERE id = ?`,
-      [req.user?.name || req.user?.username || 'system', id]
+      [holdBy, holdBy, id]
     );
 
     if (result.affectedRows === 0) {
       return res.status(404).json({ message: 'Data tidak ditemukan' });
     }
 
-    const [[updatedRow]] = await cleanoxPool.query(
-      `SELECT id, no_nota, nama_item, outlet, customer_nama, on_hold, isContinue, cuci_jemur_deadline_at FROM ${TRANSAKSI_TABLE} WHERE id = ?`,
+    const [[updatedRow]] = await waschenPool.query(
+      `SELECT ${ITEM_SUMMARY_SQL}, ${OUTLET_SQL} AS outlet, c.customer_name AS customer_nama
+       FROM ${ITEM_TABLE} c WHERE c.id = ?`,
       [id]
     );
 
@@ -902,12 +940,13 @@ export const decideCuciJemur = async (req, res) => {
   const statusValue = 'Cuci Jemur';
 
   try {
-    const [result] = await cleanoxPool.query(
-      `UPDATE ${TRANSAKSI_TABLE}
+    const [result] = await waschenPool.query(
+      `UPDATE ${ITEM_TABLE}
        SET on_hold = 0,
-           isContinue = ?,
+           is_continue = ?,
            continue_by = ?,
-           catatan_cuci_jemur = ?,
+           continue_at = NOW(),
+           continue_note = ?,
            status = ?,
            updated_by = ?,
            updated_at = NOW()
@@ -926,8 +965,8 @@ export const decideCuciJemur = async (req, res) => {
       return res.status(404).json({ message: 'Data tidak ditemukan' });
     }
 
-    const [[updatedRow]] = await cleanoxPool.query(
-      `SELECT id, no_nota, nama_item, on_hold, isContinue, continue_by, catatan_cuci_jemur, cuci_jemur_deadline_at FROM ${TRANSAKSI_TABLE} WHERE id = ?`,
+    const [[updatedRow]] = await waschenPool.query(
+      `SELECT ${ITEM_SUMMARY_SQL} FROM ${ITEM_TABLE} c WHERE c.id = ?`,
       [id]
     );
 
@@ -964,8 +1003,8 @@ export const deleteItem = async (req, res) => {
 
   try {
     // First get the item to know its no_nota
-    const [[item]] = await cleanoxPool.query(
-      `SELECT id, no_nota, nama_item, customer_nama FROM ${TRANSAKSI_TABLE} WHERE id = ?`,
+    const [[item]] = await waschenPool.query(
+      `SELECT id, order_no AS no_nota, service_name AS nama_item, customer_name AS customer_nama FROM ${ITEM_TABLE} WHERE id = ?`,
       [id]
     );
     if (!item) {
@@ -976,27 +1015,21 @@ export const deleteItem = async (req, res) => {
     let deletedIds = [];
 
     if (scope === 'nota' && item.no_nota) {
-      // Delete all items with same no_nota (cleanox/karpet only)
-      const [toDelete] = await cleanoxPool.query(
-        `SELECT id FROM ${TRANSAKSI_TABLE}
-         WHERE no_nota = ?
-           AND (LOWER(COALESCE(nama_item,'')) LIKE '%cleanox%'
-             OR LOWER(COALESCE(nama_item,'')) LIKE '%karpet%')`,
+      // Delete all items with same order_no
+      const [toDelete] = await waschenPool.query(
+        `SELECT id FROM ${ITEM_TABLE} WHERE order_no = ?`,
         [item.no_nota]
       );
       deletedIds = toDelete.map((r) => r.id);
-      const [result] = await cleanoxPool.query(
-        `DELETE FROM ${TRANSAKSI_TABLE}
-         WHERE no_nota = ?
-           AND (LOWER(COALESCE(nama_item,'')) LIKE '%cleanox%'
-             OR LOWER(COALESCE(nama_item,'')) LIKE '%karpet%')`,
+      const [result] = await waschenPool.query(
+        `DELETE FROM ${ITEM_TABLE} WHERE order_no = ?`,
         [item.no_nota]
       );
       deletedCount = result.affectedRows;
     } else {
       // Delete single item
-      const [result] = await cleanoxPool.query(
-        `DELETE FROM ${TRANSAKSI_TABLE} WHERE id = ?`,
+      const [result] = await waschenPool.query(
+        `DELETE FROM ${ITEM_TABLE} WHERE id = ?`,
         [id]
       );
       deletedCount = result.affectedRows;
@@ -1030,19 +1063,16 @@ export const getNotaItemCount = async (req, res) => {
   if (!id) return res.status(400).json({ message: 'id wajib diisi' });
 
   try {
-    const [[item]] = await cleanoxPool.query(
-      `SELECT no_nota FROM ${TRANSAKSI_TABLE} WHERE id = ?`,
+    const [[item]] = await waschenPool.query(
+      `SELECT order_no AS no_nota FROM ${ITEM_TABLE} WHERE id = ?`,
       [id]
     );
     if (!item) return res.status(404).json({ message: 'Data tidak ditemukan' });
 
     let count = 1;
     if (item.no_nota) {
-      const [[result]] = await cleanoxPool.query(
-        `SELECT COUNT(*) AS cnt FROM ${TRANSAKSI_TABLE}
-         WHERE no_nota = ?
-           AND (LOWER(COALESCE(nama_item,'')) LIKE '%cleanox%'
-             OR LOWER(COALESCE(nama_item,'')) LIKE '%karpet%')`,
+      const [[result]] = await waschenPool.query(
+        `SELECT COUNT(*) AS cnt FROM ${ITEM_TABLE} WHERE order_no = ?`,
         [item.no_nota]
       );
       count = Number(result?.cnt || 1);
@@ -1066,10 +1096,11 @@ export const sendManualCustomerNotification = async (req, res) => {
 
   try {
     // Look up the item
-    const [[main]] = await cleanoxPool.query(
-      `SELECT id, no_nota, customer_nama, customer_telepon, nama_item, outlet,
-              total_tagihan, pembayaran
-       FROM ${TRANSAKSI_TABLE} WHERE id = ?`,
+    const [[main]] = await waschenPool.query(
+      `SELECT c.id, c.order_no AS no_nota, c.customer_name AS customer_nama, c.customer_phone AS customer_telepon,
+              c.service_name AS nama_item, ${OUTLET_SQL} AS outlet,
+              ${PAYMENT_FIELDS_SQL}
+       FROM ${ITEM_FROM_SQL} WHERE c.id = ?`,
       [id]
     );
     if (!main) return res.status(404).json({ message: 'Data tidak ditemukan' });
@@ -1077,11 +1108,8 @@ export const sendManualCustomerNotification = async (req, res) => {
     // Group all items sharing the same no_nota
     let items;
     if (main.no_nota) {
-      const [grouped] = await cleanoxPool.query(
-        `SELECT id, nama_item FROM ${TRANSAKSI_TABLE}
-         WHERE no_nota = ?
-         AND (LOWER(COALESCE(nama_item,'')) LIKE '%cleanox%'
-           OR LOWER(COALESCE(nama_item,'')) LIKE '%karpet%')`,
+      const [grouped] = await waschenPool.query(
+        `SELECT id, service_name AS nama_item FROM ${ITEM_TABLE} WHERE order_no = ?`,
         [main.no_nota]
       );
       items = grouped.length > 0 ? grouped : [{ id: main.id, nama_item: main.nama_item }];
@@ -1113,22 +1141,20 @@ export const sendManualCustomerNotification = async (req, res) => {
 export const getAvailablePeriods = async (req, res) => {
   try {
     // Billing period: tgl_terima >= 26 → belongs to NEXT month's period
-    const [rows] = await cleanoxPool.query(
+    const [rows] = await waschenPool.query(
       `SELECT DISTINCT
          CASE
-           WHEN DAY(tgl_terima) >= 26 THEN
-             CASE WHEN MONTH(tgl_terima) = 12 THEN YEAR(tgl_terima) + 1 ELSE YEAR(tgl_terima) END
-           ELSE YEAR(tgl_terima)
+           WHEN DAY(received_at) >= 26 THEN
+             CASE WHEN MONTH(received_at) = 12 THEN YEAR(received_at) + 1 ELSE YEAR(received_at) END
+           ELSE YEAR(received_at)
          END AS yr,
          CASE
-           WHEN DAY(tgl_terima) >= 26 THEN
-             CASE WHEN MONTH(tgl_terima) = 12 THEN 1 ELSE MONTH(tgl_terima) + 1 END
-           ELSE MONTH(tgl_terima)
+           WHEN DAY(received_at) >= 26 THEN
+             CASE WHEN MONTH(received_at) = 12 THEN 1 ELSE MONTH(received_at) + 1 END
+           ELSE MONTH(received_at)
          END AS mo
-       FROM ${TRANSAKSI_TABLE}
-       WHERE tgl_terima IS NOT NULL
-         AND (LOWER(COALESCE(nama_item,'')) LIKE '%cleanox%'
-           OR LOWER(COALESCE(nama_item,'')) LIKE '%karpet%')
+       FROM ${ITEM_TABLE}
+       WHERE received_at IS NOT NULL
        ORDER BY yr DESC, mo DESC`
     );
 
