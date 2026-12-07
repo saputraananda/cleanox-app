@@ -24,6 +24,11 @@ export const WASCHEN_REFERRAL_BRANCHES = [
     label: 'Waschen Canadian',
     employee_ids: [206],
   },
+  {
+    code: 'drop_point_transyogi',
+    label: 'Waschen Drop Point Transyogi',
+    employee_ids: [222, 228],
+  },
 ];
 
 export function listWaschenReferralBranches() {
