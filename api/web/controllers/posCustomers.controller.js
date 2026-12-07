@@ -10,6 +10,7 @@ import {
   isEmployeeInWaschenReferralBranch,
   listWaschenReferralBranches,
 } from '../../shared/config/waschenReferralBranches.js';
+import { getActiveCutoffPeriod, resolveCutoffPeriod } from '../../shared/utils/posCutoffPeriod.js';
 
 export function buildCustomerAddressText({
   street_detail,
@@ -801,6 +802,121 @@ export const getPosCustomerDetail = async (req, res) => {
   } catch (error) {
     console.error('[posCustomers/getPosCustomerDetail]', error.message);
     return res.status(500).json({ message: 'Gagal memuat detail customer' });
+  }
+};
+
+const CUTOFF_PERIOD_PATTERN = /^(\d{4})-(\d{2})$/;
+
+/** 'all' → null (tanpa filter); kosong → periode cut off aktif; 'YYYY-MM' → periode tersebut. */
+function resolveRequestedCutoffPeriod(periodParam) {
+  if (periodParam === 'all') return null;
+  if (!periodParam) {
+    const { yr, mo } = getActiveCutoffPeriod();
+    return resolveCutoffPeriod('bulan', { year: yr, month: mo });
+  }
+  const match = CUTOFF_PERIOD_PATTERN.exec(periodParam);
+  if (!match) throw new Error('Periode tidak valid');
+  return resolveCutoffPeriod('bulan', { year: match[1], month: match[2] });
+}
+
+export const getPosCustomerTransactions = async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!id) {
+      return res.status(400).json({ message: 'ID customer tidak valid' });
+    }
+
+    let period;
+    try {
+      period = resolveRequestedCutoffPeriod(String(req.query.period || '').trim());
+    } catch {
+      return res.status(400).json({ message: 'Periode tidak valid' });
+    }
+
+    const [customerRows] = await cleanoxPool.query(
+      `SELECT id, name FROM mst_customers WHERE id = ? LIMIT 1`,
+      [id]
+    );
+    if (!customerRows[0]) {
+      return res.status(404).json({ message: 'Customer tidak ditemukan' });
+    }
+
+    // Periode cut off (26 s/d 25): tanggal >= 26 masuk bulan berikutnya
+    const [periodRows] = await cleanoxPool.query(
+      `SELECT DISTINCT
+         CASE WHEN DAY(service_date) >= 26 THEN YEAR(DATE_ADD(service_date, INTERVAL 1 MONTH)) ELSE YEAR(service_date) END AS yr,
+         CASE WHEN DAY(service_date) >= 26 THEN MONTH(DATE_ADD(service_date, INTERVAL 1 MONTH)) ELSE MONTH(service_date) END AS mo
+       FROM tr_transactions
+       WHERE customer_id = ? AND service_date IS NOT NULL
+       ORDER BY yr DESC, mo DESC`,
+      [id]
+    );
+    const periods = periodRows.map((row) => ({ yr: Number(row.yr), mo: Number(row.mo) }));
+    const activePeriod = getActiveCutoffPeriod();
+    if (!periods.some((row) => row.yr === activePeriod.yr && row.mo === activePeriod.mo)) {
+      periods.push({ yr: activePeriod.yr, mo: activePeriod.mo });
+      periods.sort((a, b) => b.yr - a.yr || b.mo - a.mo);
+    }
+
+    const dateFilterSql = period ? 'AND DATE(service_date) BETWEEN ? AND ?' : '';
+    const [transactionRows] = await cleanoxPool.query(
+      `SELECT id, transaction_no, service_date, service_mode, status, payment_status,
+              final_amount, paid_amount, total_people
+       FROM tr_transactions
+       WHERE customer_id = ? ${dateFilterSql}
+       ORDER BY service_date DESC, id DESC`,
+      period ? [id, period.date_start, period.date_end] : [id]
+    );
+
+    const itemsByTransaction = new Map();
+    if (transactionRows.length > 0) {
+      const [itemRows] = await cleanoxPool.query(
+        `SELECT ti.id, ti.transaction_id, COALESCE(s.name, '-') AS service_name,
+                ti.qty, ti.unit_label, ti.line_total
+         FROM tr_transaction_items ti
+         LEFT JOIN mst_services s ON s.id = ti.service_id
+         WHERE ti.transaction_id IN (?)
+         ORDER BY ti.id`,
+        [transactionRows.map((row) => row.id)]
+      );
+      for (const item of itemRows) {
+        const items = itemsByTransaction.get(item.transaction_id) || [];
+        items.push({
+          id: Number(item.id),
+          service_name: item.service_name,
+          qty: Number(item.qty),
+          unit_label: item.unit_label,
+          line_total: Number(item.line_total),
+        });
+        itemsByTransaction.set(item.transaction_id, items);
+      }
+    }
+
+    const transactions = transactionRows.map((row) => ({
+      id: Number(row.id),
+      transaction_no: row.transaction_no,
+      service_date: row.service_date,
+      service_mode: row.service_mode,
+      status: row.status,
+      payment_status: row.payment_status,
+      final_amount: Number(row.final_amount || 0),
+      paid_amount: Number(row.paid_amount || 0),
+      total_people: row.total_people == null ? null : Number(row.total_people),
+      items: itemsByTransaction.get(row.id) || [],
+    }));
+
+    return res.json({
+      customer: { id: Number(customerRows[0].id), name: customerRows[0].name },
+      period: period
+        ? { yr: period.year, mo: period.month, date_start: period.date_start, date_end: period.date_end }
+        : null,
+      periods,
+      transactions,
+      total: transactions.length,
+    });
+  } catch (error) {
+    console.error('[posCustomers/getPosCustomerTransactions]', error.message);
+    return res.status(500).json({ message: 'Gagal memuat transaksi customer' });
   }
 };
 

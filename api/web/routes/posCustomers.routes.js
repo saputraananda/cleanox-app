@@ -7,6 +7,7 @@ import {
   ensureLegacyCustomer,
   getPosCustomerAddresses,
   getPosCustomerDetail,
+  getPosCustomerTransactions,
   getPosCustomers,
   getWaschenEmployees,
   getWaschenReferralBranches,
@@ -42,6 +43,7 @@ router.get('/waschen-employees', getWaschenEmployees);
 router.post('/ensure-legacy', ensureLegacyCustomer);
 router.get('/', getPosCustomers);
 router.get('/:id', getPosCustomerDetail);
+router.get('/:id/transactions', getPosCustomerTransactions);
 router.post('/', createPosCustomer);
 router.patch('/:id/address', patchPosCustomerAddress);
 router.put('/:id', updatePosCustomer);

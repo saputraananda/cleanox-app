@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Inbox, Plus, RefreshCw, Search, Pencil, X, Save, MapPin } from 'lucide-react';
+import { Inbox, Plus, RefreshCw, Search, Pencil, X, Save, MapPin, Receipt } from 'lucide-react';
 import api from '@shared/utils/api.js';
 import CustomerFormFields, {
   customerToForm,
@@ -11,6 +11,7 @@ import TablePagination, {
   PAGE_SIZE_OPTIONS,
 } from '@web/components/TablePagination.jsx';
 import CustomerAddressListModal from '@web/components/CustomerAddressListModal.jsx';
+import CustomerTransactionsModal from '@web/components/CustomerTransactionsModal.jsx';
 
 export default function PosCustomersPage() {
   const [customers, setCustomers] = useState([]);
@@ -23,6 +24,7 @@ export default function PosCustomersPage() {
   const [panelOpen, setPanelOpen] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [addressListCustomer, setAddressListCustomer] = useState(null);
+  const [transactionsCustomer, setTransactionsCustomer] = useState(null);
   const [form, setForm] = useState(emptyCustomerForm);
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
@@ -285,6 +287,15 @@ export default function PosCustomersPage() {
                           <div className="inline-flex items-center gap-1.5 justify-end">
                             <button
                               type="button"
+                              onClick={() => setTransactionsCustomer(row)}
+                              className="inline-flex h-9 w-9 items-center justify-center rounded-[10px] border border-teal-200 bg-teal-50 text-teal-600 transition duration-150 hover:-translate-y-0.5 hover:bg-teal-100 active:scale-[.95]"
+                              title="Detail Transaksi"
+                              aria-label="Detail Transaksi"
+                            >
+                              <Receipt className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => setAddressListCustomer(row)}
                               className="inline-flex h-9 w-9 items-center justify-center rounded-[10px] border border-blue-200 bg-blue-50 text-blue-600 transition duration-150 hover:-translate-y-0.5 hover:bg-blue-100 active:scale-[.95]"
                               title="Buku Alamat Customer"
@@ -385,6 +396,14 @@ export default function PosCustomersPage() {
           onClose={() => setAddressListCustomer(null)}
           customer={addressListCustomer}
           onUpdated={() => loadData({ term: search, page: currentPage, size: pageSize })}
+        />
+      )}
+
+      {transactionsCustomer && (
+        <CustomerTransactionsModal
+          isOpen={Boolean(transactionsCustomer)}
+          onClose={() => setTransactionsCustomer(null)}
+          customer={transactionsCustomer}
         />
       )}
     </div>
