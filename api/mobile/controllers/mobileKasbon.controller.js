@@ -4,6 +4,7 @@ import multer from 'multer';
 import { fileURLToPath } from 'url';
 import cleanoxPool from '../../shared/db/cleanox.js';
 import { formatCalendarDateKey } from '../../shared/utils/posWorkerBusy.js';
+import { buildKasbonSummary, checkKasbonLimit, resolveTenor } from '../../shared/utils/kasbonLimit.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -32,6 +33,7 @@ const upload = multer({
 export const proofUploadMiddleware = upload.single('proof_doc');
 
 const ALLOWED_TYPES = new Set(['kasbon', 'pinjaman']);
+const INVALID_TENOR_MESSAGE = 'Jumlah termin pinjaman harus 1 sampai 36';
 
 function toDateOnly(value) {
   return formatCalendarDateKey(value);
@@ -82,6 +84,7 @@ function serializePayment(row) {
   return {
     ...row,
     payment_date: toDateOnly(row.payment_date),
+    due_date: row.due_date ? toDateOnly(row.due_date) : null,
     amount: row.amount != null ? Number(row.amount) : null,
   };
 }
@@ -95,6 +98,15 @@ export const serveProof = (req, res) => {
   }
 
   return res.sendFile(fullPath);
+};
+
+export const getMyKasbonSummary = async (req, res) => {
+  try {
+    return res.json({ data: await buildKasbonSummary(req.user?.id) });
+  } catch (error) {
+    console.error('[mobileKasbon] getMyKasbonSummary', error);
+    return res.status(500).json({ message: 'Gagal mengambil ringkasan limit kasbon' });
+  }
 };
 
 export const getMySubmissions = async (req, res) => {
@@ -115,7 +127,7 @@ export const getMySubmissions = async (req, res) => {
     }
 
     const [rows] = await cleanoxPool.query(
-      `SELECT id, worker_id, type, submission_date, amount_requested, amount_approved,
+      `SELECT id, worker_id, type, submission_date, amount_requested, amount_approved, tenor_count,
               purpose, notes, proof_file, proof_path, status, process_note,
               process_by, process_by_name, process_at, approved_note,
               approved_by, approved_by_name, approved_at, rejection_note,
@@ -151,19 +163,22 @@ export const getKasbonDetail = async (req, res) => {
     }
 
     const [paymentRows] = await cleanoxPool.query(
-      `SELECT id, kasbon_id, payment_date, amount, payment_method, notes,
-              recorded_by, recorded_by_name, created_at
+      `SELECT id, kasbon_id, installment_no, due_date, status, payment_date, amount,
+              payment_method, notes, recorded_by, recorded_by_name, created_at
        FROM tr_worker_kasbon_payment
        WHERE kasbon_id = ?
-       ORDER BY payment_date ASC, id ASC`,
+       ORDER BY installment_no ASC, payment_date ASC, id ASC`,
       [id]
     );
 
     const payments = paymentRows.map(serializePayment);
-    const totalPaid = payments.reduce((sum, p) => sum + Number(p.amount || 0), 0);
+    const totalPaid = payments
+      .filter((p) => p.status === 'terbayar')
+      .reduce((sum, p) => sum + Number(p.amount || 0), 0);
     const amountApproved = row.amount_approved != null ? Number(row.amount_approved) : null;
+    const hasSchedule = payments.some((p) => p.installment_no != null);
     const remaining =
-      row.type === 'pinjaman' && amountApproved != null
+      (row.type === 'pinjaman' || hasSchedule) && amountApproved != null
         ? amountApproved - totalPaid
         : null;
 
@@ -183,7 +198,7 @@ export const getKasbonDetail = async (req, res) => {
 
 export const submitKasbon = async (req, res) => {
   const workerId = req.user?.id;
-  const { type, submission_date, purpose, amount_requested, notes } = req.body;
+  const { type, submission_date, purpose, amount_requested, notes, tenor_count } = req.body;
   let savedFile = null;
 
   try {
@@ -200,6 +215,14 @@ export const submitKasbon = async (req, res) => {
     if (!Number.isFinite(amount) || amount <= 0) {
       return res.status(422).json({ message: 'amount_requested harus lebih dari 0' });
     }
+    const tenor = resolveTenor(type, tenor_count);
+    if (!tenor) {
+      return res.status(422).json({ message: INVALID_TENOR_MESSAGE });
+    }
+    const limitError = await checkKasbonLimit({ employeeId: workerId, type, amount, tenor });
+    if (limitError) {
+      return res.status(422).json({ message: limitError });
+    }
 
     let proofFile = null;
     let proofPath = null;
@@ -211,14 +234,15 @@ export const submitKasbon = async (req, res) => {
 
     const [result] = await cleanoxPool.query(
       `INSERT INTO tr_worker_kasbon
-         (worker_id, type, submission_date, amount_requested, purpose, notes,
+         (worker_id, type, submission_date, amount_requested, tenor_count, purpose, notes,
           proof_file, proof_path, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pengajuan')`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pengajuan')`,
       [
         workerId,
         type,
         submission_date,
         amount,
+        tenor,
         String(purpose).trim(),
         notes != null && String(notes).trim() !== '' ? String(notes).trim() : null,
         proofFile,
@@ -245,7 +269,7 @@ export const submitKasbon = async (req, res) => {
 export const updateKasbon = async (req, res) => {
   const workerId = req.user?.id;
   const id = Number(req.params.id);
-  const { type, submission_date, purpose, amount_requested, notes, remove_proof } = req.body;
+  const { type, submission_date, purpose, amount_requested, notes, remove_proof, tenor_count } = req.body;
   let savedFile = null;
 
   try {
@@ -287,6 +311,20 @@ export const updateKasbon = async (req, res) => {
     if (!Number.isFinite(newAmount) || newAmount <= 0) {
       return res.status(422).json({ message: 'amount_requested harus lebih dari 0' });
     }
+    const newTenor = resolveTenor(newType, tenor_count ?? existing.tenor_count);
+    if (!newTenor) {
+      return res.status(422).json({ message: INVALID_TENOR_MESSAGE });
+    }
+    const limitError = await checkKasbonLimit({
+      employeeId: workerId,
+      type: newType,
+      amount: newAmount,
+      tenor: newTenor,
+      excludeId: id,
+    });
+    if (limitError) {
+      return res.status(422).json({ message: limitError });
+    }
 
     let newProofFile = existing.proof_file;
     let newProofPath = existing.proof_path;
@@ -304,13 +342,14 @@ export const updateKasbon = async (req, res) => {
 
     await cleanoxPool.query(
       `UPDATE tr_worker_kasbon
-       SET type = ?, submission_date = ?, amount_requested = ?, purpose = ?,
+       SET type = ?, submission_date = ?, amount_requested = ?, tenor_count = ?, purpose = ?,
            notes = ?, proof_file = ?, proof_path = ?, updated_at = NOW()
        WHERE id = ?`,
       [
         newType,
         newSubmissionDate,
         newAmount,
+        newTenor,
         newPurpose,
         newNotes,
         newProofFile,

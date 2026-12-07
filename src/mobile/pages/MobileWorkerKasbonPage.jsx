@@ -53,6 +53,17 @@ const fmtRupiah = (n) => {
   return `Rp ${num.toLocaleString('id-ID')}`;
 };
 
+// Pratinjau saja; pembagian yang dipakai dihitung server saat disetujui.
+const simulateInstallments = (total, tenor) => {
+  const count = Number(tenor);
+  const whole = Math.round(Number(total) || 0);
+  if (!Number.isInteger(count) || count < 1 || count > 36 || whole <= 0) return [];
+  const each = Math.floor(whole / count);
+  const amounts = Array.from({ length: count }, () => each);
+  amounts[count - 1] = whole - each * (count - 1);
+  return amounts;
+};
+
 const STATUS_META = {
   pengajuan: { label: 'Pengajuan', color: '#2563EB', bg: '#EFF6FF', border: '#BFDBFE' },
   proses: { label: 'Diproses', color: '#D97706', bg: '#FFFBEB', border: '#FDE68A' },
@@ -111,7 +122,6 @@ function KasbonCard({
 }) {
   const typeMeta = TYPE_META[submission.type] || TYPE_META.kasbon;
   const isEditable = submission.status === 'pengajuan';
-  const isPinjaman = submission.type === 'pinjaman';
   const isApproved = submission.status === 'disetujui';
   const amtApproved = Number(submission.amount_approved) || 0;
   const [proofUrl, setProofUrl] = useState('');
@@ -141,12 +151,8 @@ function KasbonCard({
   }, [submission.proof_path, submission.proof_file]);
 
   const totalPaid = expandedDetail ? Number(expandedDetail.total_paid) || 0 : 0;
-  const remaining =
-    expandedDetail?.remaining != null
-      ? Number(expandedDetail.remaining)
-      : amtApproved > 0
-        ? amtApproved - totalPaid
-        : 0;
+  // null = pengajuan lama tanpa jadwal, sisa tidak diketahui.
+  const remaining = expandedDetail?.remaining ?? null;
   const payments = expandedDetail?.payments || [];
 
   return (
@@ -221,12 +227,12 @@ function KasbonCard({
         </div>
       )}
 
-      {isPinjaman && isApproved && amtApproved > 0 && (
+      {isApproved && amtApproved > 0 && (
         <div className="mx-4 mb-3">
           <div className="bg-[#EEF8E3] border border-[#7BC32C]/30 rounded-[12px] p-3">
             <div className="flex items-center justify-between mb-2">
-              <div className="text-[11px] font-bold text-[#163A22]">Pembayaran Pinjaman</div>
-              {expandedDetail && (
+              <div className="text-[11px] font-bold text-[#163A22]">Jadwal Pembayaran</div>
+              {remaining !== null && (
                 <span
                   className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
                     remaining <= 0
@@ -238,7 +244,7 @@ function KasbonCard({
                 </span>
               )}
             </div>
-            {expandedDetail && (
+            {remaining !== null && (
               <div className="flex gap-4 mb-2">
                 <div>
                   <div className="text-[10px] text-slate-400">Sudah Dibayar</div>
@@ -276,11 +282,13 @@ function KasbonCard({
                     >
                       <div className="min-w-0">
                         <div className="text-[11.5px] font-bold text-slate-800">
+                          {p.installment_no ? `Termin ${p.installment_no} · ` : ''}
                           {fmtRupiah(p.amount)}
                         </div>
                         <div className="text-[10px] text-slate-400">
-                          {fmtDate(p.payment_date)} ·{' '}
-                          {String(p.payment_method || '').replace(/_/g, ' ')}
+                          {p.installment_no
+                            ? `Jatuh tempo ${fmtDate(p.due_date)} · ${p.status === 'terbayar' ? 'Lunas' : 'Belum'}`
+                            : `${fmtDate(p.payment_date)} · ${String(p.payment_method || '').replace(/_/g, ' ')}`}
                         </div>
                         {p.recorded_by_name && (
                           <div className="text-[10px] text-slate-400">oleh {p.recorded_by_name}</div>
@@ -353,6 +361,8 @@ export default function MobileWorkerKasbonPage() {
   const [purpose, setPurpose] = useState('');
   const [amountStr, setAmountStr] = useState('');
   const [notes, setNotes] = useState('');
+  const [tenorCount, setTenorCount] = useState('');
+  const [limitSummary, setLimitSummary] = useState(null);
 
   const [proofDoc, setProofDoc] = useState(null);
   const [proofDocPreview, setProofDocPreview] = useState(null);
@@ -378,7 +388,17 @@ export default function MobileWorkerKasbonPage() {
 
   useEffect(() => {
     document.title = 'Kasbon & Pinjaman';
+    fetchLimitSummary();
   }, []);
+
+  const fetchLimitSummary = async () => {
+    try {
+      const res = await api.get('/mobile-kasbon/summary');
+      setLimitSummary(res.data?.data || null);
+    } catch {
+      setLimitSummary(null); // kartu menampilkan "—"; server tetap memeriksa limit saat kirim
+    }
+  };
 
   useEffect(() => {
     if (activeTab === 'history') fetchHistory();
@@ -437,6 +457,7 @@ export default function MobileWorkerKasbonPage() {
     setPurpose(submission.purpose || '');
     setAmountStr(String(Math.round(Number(submission.amount_requested))));
     setNotes(submission.notes || '');
+    setTenorCount(submission.type === 'pinjaman' ? String(submission.tenor_count || 1) : '');
     setProofDoc(null);
     setRemoveProofDoc(false);
     setSubmitError(null);
@@ -463,6 +484,7 @@ export default function MobileWorkerKasbonPage() {
     setPurpose('');
     setAmountStr('');
     setNotes('');
+    setTenorCount('');
     setProofDoc(null);
     if (proofDocPreview && !existingProofPath) URL.revokeObjectURL(proofDocPreview);
     setProofDocPreview(null);
@@ -486,10 +508,16 @@ export default function MobileWorkerKasbonPage() {
       return;
     }
 
+    if (type === 'pinjaman' && !simulateInstallments(amount, tenorCount).length) {
+      setSubmitError('Jumlah termin pinjaman harus 1 sampai 36.');
+      return;
+    }
+
     setSubmitting(true);
     try {
       const fd = new FormData();
       fd.append('type', type);
+      fd.append('tenor_count', type === 'pinjaman' ? tenorCount : '1');
       fd.append('submission_date', submissionDate);
       fd.append('purpose', purpose.trim());
       fd.append('amount_requested', String(amount));
@@ -507,6 +535,7 @@ export default function MobileWorkerKasbonPage() {
         });
       }
       setSuccess(true);
+      fetchLimitSummary();
     } catch (err) {
       setSubmitError(err?.response?.data?.message || 'Gagal mengirim pengajuan, coba lagi.');
     } finally {
@@ -520,6 +549,7 @@ export default function MobileWorkerKasbonPage() {
       await api.delete(`/mobile-kasbon/${id}`);
       setDeleteConfirmId(null);
       fetchHistory();
+      fetchLimitSummary();
     } catch (err) {
       alert(err?.response?.data?.message || 'Gagal menghapus pengajuan.');
       setDeleteConfirmId(null);
@@ -646,6 +676,26 @@ export default function MobileWorkerKasbonPage() {
                 </p>
               </div>
 
+              <div className="grid grid-cols-3 gap-2">
+                {[
+                  ['Limit', limitSummary?.limit],
+                  ['Sekarang', limitSummary?.sekarang],
+                  ['Sisa', limitSummary?.sisa],
+                ].map(([label, value]) => (
+                  <div key={label} className="bg-white rounded-2xl border border-slate-200 px-2 py-3 text-center">
+                    <div className="text-[9.5px] font-extrabold uppercase tracking-wider text-slate-400">{label}</div>
+                    <div className="mt-1 text-[12px] font-extrabold text-[#163A22] leading-tight">
+                      {limitSummary ? fmtRupiah(value) : '—'}
+                    </div>
+                  </div>
+                ))}
+              </div>
+              {limitSummary && !limitSummary.hasSalary && (
+                <p className="text-[11px] font-semibold text-amber-700">
+                  Take Home Pay belum diisi HRD. Pengajuan baru belum bisa dikirim.
+                </p>
+              )}
+
               {editingId && (
                 <div className="flex items-center gap-2 bg-amber-50 border border-amber-200 rounded-xl px-4 py-2.5">
                   <span className="text-[12px] font-semibold text-amber-700">
@@ -750,6 +800,35 @@ export default function MobileWorkerKasbonPage() {
                     </div>
                   )}
                 </div>
+                {type === 'pinjaman' && (
+                  <div className="flex flex-col gap-1.5">
+                    <label className="text-[12px] font-semibold text-slate-600">
+                      Jumlah Termin <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      className={inputCls}
+                      type="number"
+                      min="1"
+                      max="36"
+                      placeholder="Contoh: 3"
+                      value={tenorCount}
+                      onChange={(e) => setTenorCount(e.target.value)}
+                    />
+                    {simulateInstallments(amountStr, tenorCount).length > 0 && (
+                      <div className="rounded-xl border border-slate-100 bg-slate-50 px-3 py-2">
+                        <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-1.5">
+                          Simulasi cicilan
+                        </div>
+                        {simulateInstallments(amountStr, tenorCount).map((nominal, index) => (
+                          <div key={index} className="flex justify-between text-[11.5px]">
+                            <span className="font-semibold text-slate-500">Termin {index + 1}</span>
+                            <span className="font-bold text-slate-800">{fmtRupiah(nominal)}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </Section>
 
               <Section title="Catatan Tambahan">

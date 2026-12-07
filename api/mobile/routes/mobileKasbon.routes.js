@@ -4,6 +4,7 @@ import {
   proofUploadMiddleware,
   serveProof,
   getMySubmissions,
+  getMyKasbonSummary,
   getKasbonDetail,
   submitKasbon,
   updateKasbon,
@@ -37,6 +38,7 @@ router.use(authenticate);
 router.use(requireMobileWorker);
 
 router.get('/my-submissions', getMySubmissions);
+router.get('/summary', getMyKasbonSummary);
 router.get('/:id', getKasbonDetail);
 router.post('/', handleUpload, submitKasbon);
 router.put('/:id', handleUpload, updateKasbon);
