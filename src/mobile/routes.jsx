@@ -11,6 +11,7 @@ import MobileWorkerProfilePage from '@mobile/pages/MobileWorkerProfilePage.jsx';
 import MobileWorkerRiwayatPage from '@mobile/pages/MobileWorkerRiwayatPage.jsx';
 import MobileWorkerLeavePage from '@mobile/pages/MobileWorkerLeavePage.jsx';
 import MobileWorkerKasbonPage from '@mobile/pages/MobileWorkerKasbonPage.jsx';
+import MobileWorkerPayslipPage from '@mobile/pages/MobileWorkerPayslipPage.jsx';
 import MobileWorkerGroomingPage from '@mobile/pages/MobileWorkerGroomingPage.jsx';
 import MobileWorkerOvertimePage from '@mobile/pages/MobileWorkerOvertimePage.jsx';
 import MobileWorkerAgendaDetailPage from '@mobile/pages/MobileWorkerAgendaDetailPage.jsx';
@@ -108,6 +109,15 @@ const mobileRoutes = [
     element={
       <PrivateRoute companyIds={[3]}>
         <MobileWorkerKasbonPage />
+      </PrivateRoute>
+    }
+  />,
+  <Route
+    key="mobile-payslip"
+    path="/mobile-worker/payslip"
+    element={
+      <PrivateRoute companyIds={[3]}>
+        <MobileWorkerPayslipPage />
       </PrivateRoute>
     }
   />,

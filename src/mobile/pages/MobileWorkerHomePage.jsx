@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Camera, ClipboardList, Sparkles, ArrowRight, Clock3, XCircle, CalendarDays, FileText, UserRound, Lock, Banknote, Trophy } from 'lucide-react';
+import { Camera, ClipboardList, Sparkles, ArrowRight, Clock3, XCircle, CalendarDays, FileText, UserRound, Lock, Banknote, Trophy, Receipt } from 'lucide-react';
 import { getUser, getToken, setAuth } from '@shared/utils/auth.js';
 import { resolveAvatarUrl, getInitials } from '@shared/utils/avatar.js';
 import api from '@shared/utils/api.js';
@@ -66,6 +66,13 @@ const MENU_ITEMS = [
     description: 'Ajukan kasbon & pinjaman',
     icon: Banknote,
     to: '/mobile-worker/kasbon',
+    requiresMorningUnlock: false,
+  },
+  {
+    title: 'Slip Gaji',
+    description: 'Lihat & unduh slip gaji',
+    icon: Receipt,
+    to: '/mobile-worker/payslip',
     requiresMorningUnlock: false,
   },
 ];

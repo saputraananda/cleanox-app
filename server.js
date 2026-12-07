@@ -28,6 +28,8 @@ import mobileLeaveRoutes from './api/mobile/routes/mobileLeave.routes.js';
 import mobileOffDayRoutes from './api/mobile/routes/mobileOffDay.routes.js';
 import mobileKasbonRoutes from './api/mobile/routes/mobileKasbon.routes.js';
 import mobileOvertimeRoutes from './api/mobile/routes/mobileOvertime.routes.js';
+import mobilePayslipRoutes from './api/mobile/routes/mobilePayslip.routes.js';
+import internalPayslipRoutes from './api/internal/routes/internalPayslip.routes.js';
 import { getAppBuildId } from './api/shared/utils/appBuildVersion.js';
 
 
@@ -83,6 +85,8 @@ app.use('/api/mobile-leave', mobileLeaveRoutes);
 app.use('/api/mobile-off-day', mobileOffDayRoutes);
 app.use('/api/mobile-kasbon', mobileKasbonRoutes);
 app.use('/api/mobile-overtime', mobileOvertimeRoutes);
+app.use('/api/mobile-payslip', mobilePayslipRoutes);
+app.use('/api/internal/payslips', internalPayslipRoutes);
 
 /* ── Avatar Image Proxy (Bypasses CORS for PDF & Client Images) ── */
 app.get('/api/avatar-proxy', (req, res) => {
