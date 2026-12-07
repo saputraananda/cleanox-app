@@ -84,22 +84,13 @@ async function getTodayAttendance(connection, workerId, today) {
   return rows?.[0] || null;
 }
 
-async function getTodayOvertime(connection, workerId, today) {
-  const [rows] = await connection.query(
-    `SELECT *
-     FROM tr_worker_overtime
-     WHERE worker_id = ? AND overtime_date = ?
-     LIMIT 1`,
-    [workerId, today]
-  );
-  return rows?.[0] || null;
-}
-
+// Satu tanggal bisa punya lebih dari satu baris; yang belum ditolak didahulukan supaya tetap terhitung "sudah tercatat".
 async function getOvertimeByDate(connection, workerId, overtimeDate) {
   const [rows] = await connection.query(
     `SELECT *
      FROM tr_worker_overtime
      WHERE worker_id = ? AND overtime_date = ?
+     ORDER BY (status = 'ditolak') ASC, id DESC
      LIMIT 1`,
     [workerId, overtimeDate]
   );
@@ -113,7 +104,7 @@ export const getTodayOvertimeStatus = async (req, res) => {
   try {
     const [attendance, overtime] = await Promise.all([
       getTodayAttendance(connection, workerId, today),
-      getTodayOvertime(connection, workerId, today),
+      getOvertimeByDate(connection, workerId, today),
     ]);
 
     return res.json({
