@@ -133,7 +133,6 @@ const STAGES = [
   { key: 'diambil', label: 'Diambil', icon: Truck, color: 'blue' },
   { key: 'dicuci', label: 'Dicuci', icon: Waves, color: 'amber' },
   { key: 'packing', label: 'Packing', icon: Package, color: 'purple' },
-  { key: 'diantar', label: 'Diantar', icon: Truck, color: 'sky' },
   { key: 'pengantaran', label: 'Pengantaran', icon: Navigation, color: 'green' },
 ];
 
@@ -141,17 +140,15 @@ const STAGE_COLORS = {
   blue: { line: 'bg-blue-500', dot: 'bg-blue-500', dotBorder: 'border-blue-200', bg: 'bg-blue-50', text: 'text-blue-700' },
   amber: { line: 'bg-amber-500', dot: 'bg-amber-500', dotBorder: 'border-amber-200', bg: 'bg-amber-50', text: 'text-amber-700' },
   purple: { line: 'bg-purple-500', dot: 'bg-purple-500', dotBorder: 'border-purple-200', bg: 'bg-purple-50', text: 'text-purple-700' },
-  sky: { line: 'bg-sky-500', dot: 'bg-sky-500', dotBorder: 'border-sky-200', bg: 'bg-sky-50', text: 'text-sky-700' },
   green: { line: 'bg-green-500', dot: 'bg-green-500', dotBorder: 'border-green-200', bg: 'bg-green-50', text: 'text-green-700' },
 };
 
-const VALID_STATUSES = ['Diambil', 'Dicuci', 'Packing', 'Diantar', 'Pengantaran'];
+const VALID_STATUSES = ['Diambil', 'Dicuci', 'Packing', 'Pengantaran'];
 
 const STATUS_STYLE = {
   'Diambil': { bg: 'bg-blue-100', text: 'text-blue-700', border: 'border-blue-200' },
   'Dicuci': { bg: 'bg-amber-100', text: 'text-amber-700', border: 'border-amber-200' },
   'Packing': { bg: 'bg-purple-100', text: 'text-purple-700', border: 'border-purple-200' },
-  'Diantar': { bg: 'bg-sky-100', text: 'text-sky-700', border: 'border-sky-200' },
   'Pengantaran': { bg: 'bg-green-100', text: 'text-green-700', border: 'border-green-200' },
   'Dibatalkan': { bg: 'bg-rose-100', text: 'text-rose-700', border: 'border-rose-200' },
   'Tertunda': { bg: 'bg-rose-100', text: 'text-rose-700', border: 'border-rose-200' },
@@ -163,7 +160,6 @@ const normalizeStatusLabel = (st) => {
   if (lower === 'diambil') return 'Diambil';
   if (lower === 'dicuci') return 'Dicuci';
   if (lower === 'packing') return 'Packing';
-  if (lower === 'diantar') return 'Diantar';
   if (lower === 'pengantaran') return 'Pengantaran';
   return st;
 };
@@ -479,6 +475,7 @@ function TrackingModal({ show, onClose, row, canUpdate, onStageUpdated, onPhotoP
   };
 
   const txId = row.transaction_id || row.id;
+  const unitFields = { item_id: row.item_id, unit_no: row.unit_no };
 
   const handleSave = async (stageKey, isCorrection = false) => {
     if (!canUpdate) {
@@ -495,6 +492,8 @@ function TrackingModal({ show, onClose, row, canUpdate, onStageUpdated, onPhotoP
     setSaving(stageKey);
     try {
       const formData = new FormData();
+      formData.append('item_id', row.item_id);
+      formData.append('unit_no', row.unit_no);
       formData.append('workers', JSON.stringify(form.employees));
       if (form.timestamp) formData.append('timestamp', form.timestamp);
       const selectedPhoto = photoFiles[stageKey];
@@ -545,7 +544,7 @@ function TrackingModal({ show, onClose, row, canUpdate, onStageUpdated, onPhotoP
     if (!canUpdate) return;
     setSaving(`del-${stageKey}`);
     try {
-      await api.post(`/cleanox-takehome/${txId}/stages/${stageKey}/clear`);
+      await api.post(`/cleanox-takehome/${txId}/stages/${stageKey}/clear`, unitFields);
       Swal.fire({
         icon: 'success',
         title: 'Berhasil Dihapus',
@@ -1446,7 +1445,7 @@ export default function CleanoxTakeHomePage() {
                     const waLink = formatWaLink(row.customer_phone);
                     const serviceText = row.service_name
                       ? `${row.service_name} (${Number(row.item_qty || 1).toLocaleString('id-ID')} ${row.item_unit || ''})`
-                      : ((row.items || []).map((it) => `${it.service_name} (${it.qty} ${it.unit || ''})`).join(', ') || '—');
+                      : '—';
 
                     return (
                       <tr

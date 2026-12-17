@@ -5,6 +5,7 @@ import {
   getTakeHomeWorkers,
   getTakeHomeAvailablePeriods,
   serveTakeHomeEvidence,
+  serveTaskEvidence,
   updateTakeHomeStage,
   clearTakeHomeStage,
   takeHomeUploadMiddleware,
@@ -14,6 +15,8 @@ const router = Router();
 
 // Evidence photo serving (publicly accessible for <img> tags & proxy cached)
 router.get('/evidence/:filename', serveTakeHomeEvidence);
+// Foto before/after home service untuk uji cleanox-customer (publik; hanya untuk lokal, jangan dideploy)
+router.get('/task-evidence/:filename', serveTaskEvidence);
 
 // Authenticated routes
 router.use(authenticate);

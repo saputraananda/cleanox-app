@@ -19,6 +19,8 @@ if (!fs.existsSync(TAKEHOME_EVIDENCE_BASE)) {
   fs.mkdirSync(TAKEHOME_EVIDENCE_BASE, { recursive: true });
 }
 
+const TASK_EVIDENCE_BASE = path.join(STORAGE_BASE, 'worker-task-evidence');
+
 /* ── Remote Prod Fallback URL ───────────────────────────── */
 const REMOTE_PROD_URL = (process.env.CLEANOX_PROD_API_URL || 'https://app.cleanoxindonesia.com').replace(/\/$/, '');
 
@@ -27,7 +29,6 @@ export const TAKEHOME_STAGE_ORDER = [
   'diambil',
   'dicuci',
   'packing',
-  'diantar',
   'pengantaran',
 ];
 
@@ -35,7 +36,6 @@ export const TAKEHOME_STAGE_LABELS = {
   diambil: 'Diambil',
   dicuci: 'Dicuci',
   packing: 'Packing',
-  diantar: 'Diantar',
   pengantaran: 'Pengantaran',
 };
 
@@ -122,6 +122,147 @@ async function compressImage(buffer) {
     .toBuffer();
 }
 
+/* ── Unit per item ──────────────────────────────────────── */
+// Aturan sama dengan cleanox-app (posTakehomeUnits.js): qty 3 pasang sepatu = 3 unit,
+// kecuali nota lama yang punya satu baris "per nota" (transaction_item_id = 0).
+const MAX_UNITS_PER_ITEM = 200;
+
+function countItemUnits({ qty, unit_label: unitLabel }) {
+  const quantity = Number(qty);
+  const isMeasured = /meter|^m2$|m²/i.test(String(unitLabel || '').trim());
+  if (isMeasured || !Number.isInteger(quantity) || quantity < 1) return 1;
+  return Math.min(quantity, MAX_UNITS_PER_ITEM);
+}
+
+function estimateItemDays(item) {
+  if (Number(item.takehome_days) > 0) return Number(item.takehome_days);
+  if (Number(item.sla_hari) > 0) return Number(item.sla_hari);
+  if (String(item.duration_unit || '').toLowerCase() === 'hari' && Number(item.duration_value) > 0) {
+    return Number(item.duration_value);
+  }
+  return null;
+}
+
+function estimateCompletionDate(serviceDate, days) {
+  const date = new Date(serviceDate);
+  if (days == null || !serviceDate || Number.isNaN(date.getTime())) return null;
+  date.setDate(date.getDate() + days);
+  return date.toISOString();
+}
+
+function mapProgress(row, fallbackUpdatedAt) {
+  const stages = TAKEHOME_STAGE_ORDER.map((stage) => {
+    const cols = stageColumns(stage);
+    const photoFile = row?.[cols.file] || null;
+    // Make sure frontend accesses via /api/cleanox-takehome/evidence/:file
+    const photoPath = photoFile ? `/api/cleanox-takehome/evidence/${photoFile}` : (row?.[cols.path] || null);
+    const at = row?.[cols.at] || null;
+    return {
+      key: stage,
+      label: TAKEHOME_STAGE_LABELS[stage],
+      filled: Boolean(at && (photoFile || photoPath)),
+      at,
+      by: parseWorkersJson(row?.[cols.by]),
+      photo_file: photoFile,
+      photo_path: photoPath,
+    };
+  });
+  const nextStage = stages.find((stage) => !stage.filled)?.key || null;
+  const savedStatus = row?.status === 'diantar' ? 'packing' : row?.status;
+  return {
+    id: row?.id || null,
+    status: savedStatus || nextStage || 'pengantaran',
+    next_stage: nextStage,
+    all_complete: !nextStage,
+    stages,
+    updated_at: row?.updated_at || fallbackUpdatedAt,
+  };
+}
+
+// Satu baris daftar per unit. Nota lama (progres per nota, 0/0) tampil satu baris per layanan
+// dan semua barisnya berbagi progres yang sama.
+function buildUnitRows(transaction, items, progressRows) {
+  const progressByUnit = new Map(progressRows.map((row) => [`${row.transaction_item_id}-${row.unit_no}`, row]));
+  const isWholeNote = progressByUnit.has('0-0');
+  const itemList = items.map((item) => ({
+    item_id: item.item_id,
+    service_name: item.service_name,
+    qty: item.qty,
+    unit: item.unit_label,
+    takehome_days: estimateItemDays(item),
+  }));
+
+  const buildRow = (item, { itemId, unitNo, serviceName, quantity }) => {
+    const estimatedDays = item ? estimateItemDays(item) : null;
+    return {
+      ...transaction,
+      id: `${transaction.transaction_id}-${item?.item_id ?? 0}-${unitNo}`,
+      item_id: itemId,
+      unit_no: unitNo,
+      service_name: serviceName,
+      item_qty: quantity,
+      item_unit: item?.unit_label || null,
+      items: itemList,
+      estimated_days: estimatedDays,
+      estimated_completion_date: estimateCompletionDate(transaction.service_date, estimatedDays),
+      takehome_progress: mapProgress(progressByUnit.get(`${itemId}-${unitNo}`), transaction.updated_at),
+    };
+  };
+
+  if (isWholeNote) {
+    return (items.length ? items : [null]).map((item) =>
+      buildRow(item, { itemId: 0, unitNo: 0, serviceName: item?.service_name || null, quantity: item?.qty ?? null })
+    );
+  }
+
+  return items.flatMap((item) => {
+    const unitCount = countItemUnits(item);
+    return Array.from({ length: unitCount }, (_, index) =>
+      buildRow(item, {
+        itemId: item.item_id,
+        unitNo: index + 1,
+        serviceName: unitCount > 1 ? `${item.service_name} (${index + 1} dari ${unitCount})` : item.service_name,
+        quantity: unitCount > 1 ? 1 : item.qty,
+      })
+    );
+  });
+}
+
+// Pencarian yang cocok di data nota menampilkan semua barisnya; selain itu hanya baris layanan yang cocok.
+function filterRows(rows, { stage, search }) {
+  const keyword = String(search || '').trim().toLowerCase();
+  const matches = (value) => String(value || '').toLowerCase().includes(keyword);
+  return rows.filter((row) => {
+    if (stage && row.takehome_progress.status !== stage) return false;
+    if (!keyword) return true;
+    const matchesNote = [row.transaction_no, row.customer_name, row.customer_phone, row.customer_address].some(matches);
+    return matchesNote || matches(row.service_name);
+  });
+}
+
+async function unitExists(connection, transactionId, itemId, unitNo) {
+  const [[wholeNote]] = await connection.query(
+    `SELECT id FROM tr_takehome_progress WHERE transaction_id = ? AND transaction_item_id = 0 LIMIT 1`,
+    [transactionId]
+  );
+  if (wholeNote) return itemId === 0 && unitNo === 0;
+  if (!Number.isInteger(itemId) || !Number.isInteger(unitNo) || unitNo < 1) return false;
+  const [[item]] = await connection.query(
+    `SELECT qty, unit_label FROM tr_transaction_items WHERE id = ? AND transaction_id = ?`,
+    [itemId, transactionId]
+  );
+  return Boolean(item) && unitNo <= countItemUnits(item);
+}
+
+// Nota tidak diselesaikan dari sini: penyelesaian (beserta survey) dilakukan di aplikasi pekerja cleanox-app.
+async function markTransactionStarted(connection, transactionId, stage) {
+  if (stage !== 'diambil') return;
+  await connection.query(
+    `UPDATE tr_transactions SET status = 'In_Progress', updated_at = NOW() WHERE id = ? AND status = 'Scheduled'`,
+    [transactionId]
+  );
+}
+
 /* ── Multer upload config ───────────────────────────────── */
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -188,7 +329,9 @@ export const getTakeHomeTransactions = async (req, res) => {
           OR LOWER(COALESCE(t.customer_name, '')) LIKE ? 
           OR LOWER(COALESCE(t.customer_phone, '')) LIKE ?
           OR LOWER(COALESCE(t.customer_address, '')) LIKE ?
-          OR LOWER(COALESCE(s.name, '')) LIKE ?)`
+          OR EXISTS (
+            SELECT 1 FROM tr_transaction_items i JOIN mst_services s ON s.id = i.service_id
+            WHERE i.transaction_id = t.id AND LOWER(s.name) LIKE ?))`
       );
       params.push(q, q, q, q, q);
     }
@@ -207,27 +350,10 @@ export const getTakeHomeTransactions = async (req, res) => {
       params.push(date_end.trim());
     }
 
-    if (stage && isValidStage(stage)) {
-      whereClauses.push('p.status = ?');
-      params.push(stage.trim().toLowerCase());
-    }
-
     const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
 
-    // Count Query (per service item)
-    const countSql = `
-      SELECT COUNT(*) AS total
-      FROM tr_transactions t
-      LEFT JOIN tr_transaction_items i ON i.transaction_id = t.id
-      LEFT JOIN mst_services s ON s.id = i.service_id
-      LEFT JOIN tr_takehome_progress p ON p.transaction_id = t.id
-      ${whereSql}
-    `;
-    const [[{ total }]] = await cleanoxPosPool.query(countSql, params);
-
-    // Data Query (per service item)
-    const dataSql = `
-      SELECT
+    const [transactionRows] = await cleanoxPosPool.query(
+      `SELECT
         t.id AS transaction_id,
         t.transaction_no,
         t.customer_id,
@@ -242,151 +368,45 @@ export const getTakeHomeTransactions = async (req, res) => {
         t.subtotal_amount,
         t.notes,
         t.created_at,
-        t.updated_at,
-        i.id AS item_id,
-        i.service_id,
-        i.qty,
-        i.meter,
-        i.unit_label,
-        COALESCE(s.name, 'Layanan') AS service_name,
-        s.takehome_days,
-        s.sla_hari,
-        s.duration_value,
-        s.duration_unit,
-        p.id AS progress_id,
-        p.status AS progress_status,
-        p.diambil_by, p.diambil_at, p.diambil_photo_file, p.diambil_photo_path,
-        p.dicuci_by, p.dicuci_at, p.dicuci_photo_file, p.dicuci_photo_path,
-        p.packing_by, p.packing_at, p.packing_photo_file, p.packing_photo_path,
-        p.diantar_by, p.diantar_at, p.diantar_photo_file, p.diantar_photo_path,
-        p.pengantaran_by, p.pengantaran_at, p.pengantaran_photo_file, p.pengantaran_photo_path,
-        p.updated_at AS progress_updated_at
+        t.updated_at
       FROM tr_transactions t
-      LEFT JOIN tr_transaction_items i ON i.transaction_id = t.id
-      LEFT JOIN mst_services s ON s.id = i.service_id
-      LEFT JOIN tr_takehome_progress p ON p.transaction_id = t.id
       ${whereSql}
-      ORDER BY t.service_date DESC, t.id DESC, i.id ASC
-      LIMIT ? OFFSET ?
-    `;
+      ORDER BY t.service_date DESC, t.id DESC`,
+      params
+    );
 
-    const [rows] = await cleanoxPosPool.query(dataSql, [...params, limitNum, offset]);
-
-    // Fetch items for current page transactions (for modal & details)
-    const txIds = [...new Set(rows.map((r) => r.transaction_id).filter(Boolean))];
-    let itemsMap = new Map();
-    if (txIds.length > 0) {
-      const [itemRows] = await cleanoxPosPool.query(
+    const transactionIds = transactionRows.map((row) => row.transaction_id);
+    let itemRows = [];
+    let progressRows = [];
+    if (transactionIds.length > 0) {
+      [itemRows] = await cleanoxPosPool.query(
         `SELECT i.transaction_id, i.id AS item_id, i.qty, i.unit_label, COALESCE(s.name, 'Layanan') AS service_name,
                 s.takehome_days, s.sla_hari, s.duration_value, s.duration_unit
          FROM tr_transaction_items i
          LEFT JOIN mst_services s ON s.id = i.service_id
          WHERE i.transaction_id IN (?)
          ORDER BY i.id ASC`,
-        [txIds]
+        [transactionIds]
       );
-      for (const item of itemRows || []) {
-        const id = Number(item.transaction_id);
-        if (!itemsMap.has(id)) itemsMap.set(id, []);
-
-        let thDays = null;
-        if (item.takehome_days != null && Number(item.takehome_days) > 0) {
-          thDays = Number(item.takehome_days);
-        } else if (item.sla_hari != null && Number(item.sla_hari) > 0) {
-          thDays = Number(item.sla_hari);
-        } else if (String(item.duration_unit || '').toLowerCase() === 'hari' && Number(item.duration_value) > 0) {
-          thDays = Number(item.duration_value);
-        }
-
-        itemsMap.get(id).push({
-          item_id: item.item_id,
-          service_name: item.service_name,
-          qty: item.qty,
-          unit: item.unit_label,
-          takehome_days: thDays,
-        });
-      }
+      [progressRows] = await cleanoxPosPool.query(
+        `SELECT * FROM tr_takehome_progress WHERE transaction_id IN (?)`,
+        [transactionIds]
+      );
     }
 
-    // Format rows with timeline stages
-    const transactions = rows.map((r) => {
-      // Calculate estimated days specifically for THIS service item
-      let itemEstimatedDays = null;
-      if (r.takehome_days != null && Number(r.takehome_days) > 0) {
-        itemEstimatedDays = Number(r.takehome_days);
-      } else if (r.sla_hari != null && Number(r.sla_hari) > 0) {
-        itemEstimatedDays = Number(r.sla_hari);
-      } else if (String(r.duration_unit || '').toLowerCase() === 'hari' && Number(r.duration_value) > 0) {
-        itemEstimatedDays = Number(r.duration_value);
-      }
-
-      // Calculate estimated completion date: service_date + itemEstimatedDays
-      let estimatedCompletionDate = null;
-      if (itemEstimatedDays != null && r.service_date) {
-        const d = new Date(r.service_date);
-        if (!Number.isNaN(d.getTime())) {
-          d.setDate(d.getDate() + itemEstimatedDays);
-          estimatedCompletionDate = d.toISOString();
-        }
-      }
-
-      const txItems = itemsMap.get(Number(r.transaction_id)) || [];
-
-      const stages = TAKEHOME_STAGE_ORDER.map((stg) => {
-        const cols = stageColumns(stg);
-        const photoFile = r[cols.file] || null;
-        // Make sure frontend accesses via /api/cleanox-takehome/evidence/:file
-        const photoPath = photoFile ? `/api/cleanox-takehome/evidence/${photoFile}` : (r[cols.path] || null);
-        const at = r[cols.at] || null;
-        const by = parseWorkersJson(r[cols.by]);
-        return {
-          key: stg,
-          label: TAKEHOME_STAGE_LABELS[stg],
-          filled: Boolean(at && (photoFile || photoPath)),
-          at,
-          by,
-          photo_file: photoFile,
-          photo_path: photoPath,
-        };
-      });
-
-      const nextStageObj = stages.find((s) => !s.filled);
-      const isAllComplete = stages.every((s) => s.filled);
-
-      return {
-        id: r.item_id ? `${r.transaction_id}_${r.item_id}` : r.transaction_id,
-        transaction_id: r.transaction_id,
-        item_id: r.item_id,
-        transaction_no: r.transaction_no,
-        customer_name: r.customer_name,
-        customer_phone: r.customer_phone,
-        customer_address: r.customer_address,
-        service_date: r.service_date,
-        service_name: r.service_name,
-        item_qty: r.qty,
-        item_unit: r.unit_label,
-        item_meter: r.meter,
-        estimated_days: itemEstimatedDays,
-        estimated_completion_date: estimatedCompletionDate,
-        transaction_status: r.transaction_status,
-        service_mode: r.service_mode,
-        total_people: r.total_people,
-        total_price: r.total_price,
-        notes: r.notes,
-        items: txItems,
-        takehome_progress: {
-          id: r.progress_id,
-          status: r.progress_status || (isAllComplete ? 'pengantaran' : (nextStageObj?.key || null)),
-          next_stage: isAllComplete ? null : (nextStageObj?.key || null),
-          all_complete: isAllComplete,
-          stages,
-          updated_at: r.progress_updated_at || r.updated_at,
-        },
-      };
+    // shortcut: semua nota yang cocok dimuat lalu dipotong per halaman; pindah ke paginasi SQL bila sudah ribuan nota.
+    const ofTransaction = (rows, id) => rows.filter((row) => row.transaction_id === id);
+    const rows = transactionRows.flatMap((row) =>
+      buildUnitRows(row, ofTransaction(itemRows, row.transaction_id), ofTransaction(progressRows, row.transaction_id))
+    );
+    const matchedRows = filterRows(rows, {
+      stage: isValidStage(stage) ? stage.trim().toLowerCase() : '',
+      search,
     });
+    const total = matchedRows.length;
 
     return res.json({
-      data: transactions,
+      data: matchedRows.slice(offset, offset + limitNum),
       pagination: {
         total,
         page: pageNum,
@@ -449,6 +469,37 @@ export const getTakeHomeAvailablePeriods = async (req, res) => {
   }
 };
 
+/* Mencoba tiap URL produksi berurutan; mengirim gambar pertama yang berhasil (tanpa menulis ke disk).
+   Mengembalikan true bila gambar sudah dikirim ke client. */
+async function streamRemoteEvidence(res, remoteUrls) {
+  const prodSecret = process.env.CLEANOX_PROD_SECRET || 'supersecretcleanox!';
+  const prodToken = jwt.sign(
+    { id: 1, username: 'admin', role: 'admin', isManagement: true, company_id: 1 },
+    prodSecret,
+    { expiresIn: '2h' }
+  );
+
+  for (const url of remoteUrls) {
+    try {
+      const response = await fetch(url, {
+        headers: {
+          'Authorization': `Bearer ${prodToken}`,
+        },
+      });
+      if (response.ok) {
+        const buffer = Buffer.from(await response.arrayBuffer());
+        res.setHeader('Content-Type', response.headers.get('content-type') || 'image/jpeg');
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+        res.send(buffer);
+        return true;
+      }
+    } catch (fetchErr) {
+      // try next endpoint
+    }
+  }
+  return false;
+}
+
 /* ── Serve Evidence Photo (Pure Streaming Proxy, No Local Disk Write) ── */
 export const serveTakeHomeEvidence = async (req, res) => {
   try {
@@ -473,45 +524,43 @@ export const serveTakeHomeEvidence = async (req, res) => {
     }
 
     // 3. Fetch from remote cleanox-app production and stream directly to client
-    const prodSecret = process.env.CLEANOX_PROD_SECRET || 'supersecretcleanox!';
-    const prodToken = jwt.sign(
-      { id: 1, username: 'admin', role: 'admin', isManagement: true, company_id: 1 },
-      prodSecret,
-      { expiresIn: '2h' }
-    );
-
-    const remoteEndpoints = [
+    const wasStreamed = await streamRemoteEvidence(res, [
       `${REMOTE_PROD_URL}/api/pos-transactions/takehome-evidence/${encodeURIComponent(rawName)}`,
       `https://app.cleanoxindonesia.com/api/pos-transactions/takehome-evidence/${encodeURIComponent(rawName)}`,
       `${REMOTE_PROD_URL}/api/mobile-tasks/takehome-file/${encodeURIComponent(rawName)}`,
       `${REMOTE_PROD_URL}/api/evidance/file/${encodeURIComponent(rawName)}`,
-    ];
-
-    for (const url of remoteEndpoints) {
-      try {
-        const response = await fetch(url, {
-          headers: {
-            'Authorization': `Bearer ${prodToken}`,
-          },
-        });
-        if (response.ok) {
-          const arrayBuffer = await response.arrayBuffer();
-          const buffer = Buffer.from(arrayBuffer);
-
-          // Stream directly to client in-memory (DO NOT write to local disk)
-          const contentType = response.headers.get('content-type') || 'image/jpeg';
-          res.setHeader('Content-Type', contentType);
-          res.setHeader('Cache-Control', 'public, max-age=86400');
-          return res.send(buffer);
-        }
-      } catch (fetchErr) {
-        // try next endpoint
-      }
-    }
+    ]);
+    if (wasStreamed) return undefined;
 
     return res.status(404).json({ message: 'File evidence tidak ditemukan' });
   } catch (err) {
     console.error('[takehome/serveTakeHomeEvidence]', err.message);
+    return res.status(500).json({ message: 'Gagal memuat evidence', error: err.message });
+  }
+};
+
+/* ── Serve Task Evidence Photo (before/after home service) — alat uji lokal, jangan dideploy ── */
+export const serveTaskEvidence = async (req, res) => {
+  try {
+    const rawName = path.basename(req.params.filename || '');
+    if (!rawName) return res.status(400).json({ message: 'Nama file tidak valid' });
+
+    const localCandidates = [
+      path.join(TASK_EVIDENCE_BASE, rawName),
+      path.resolve(__dirname, '../../../../cleanox-app/src/assets/worker-task-evidence', rawName),
+      path.resolve('d:/Alora Group Indonesia/Alora Group Indonesia/cleanox-app/src/assets/worker-task-evidence', rawName),
+    ];
+    const existingPath = localCandidates.find((candidate) => fs.existsSync(candidate));
+    if (existingPath) return res.sendFile(existingPath);
+
+    const wasStreamed = await streamRemoteEvidence(res, [
+      `${REMOTE_PROD_URL}/api/pos-transactions/task-evidence/${encodeURIComponent(rawName)}`,
+    ]);
+    if (wasStreamed) return undefined;
+
+    return res.status(404).json({ message: 'File evidence tidak ditemukan' });
+  } catch (err) {
+    console.error('[takehome/serveTaskEvidence]', err.message);
     return res.status(500).json({ message: 'Gagal memuat evidence', error: err.message });
   }
 };
@@ -522,12 +571,18 @@ export const updateTakeHomeStage = async (req, res) => {
   const stage = String(req.params.stage || '').trim().toLowerCase();
   const timestampInput = req.body?.timestamp;
   const workersInput = req.body?.workers;
+  const itemId = Number(req.body?.item_id ?? NaN);
+  const unitNo = Number(req.body?.unit_no ?? NaN);
 
   if (!transactionId) {
     return res.status(400).json({ message: 'ID transaksi tidak valid' });
   }
   if (!isValidStage(stage)) {
     return res.status(400).json({ message: `Stage ${stage} tidak valid` });
+  }
+
+  if (!(await unitExists(cleanoxPosPool, transactionId, itemId, unitNo))) {
+    return res.status(400).json({ message: 'Item take-home tidak valid' });
   }
 
   // 1. If photo is uploaded, forward to cleanox-app API (no local disk write)
@@ -542,6 +597,8 @@ export const updateTakeHomeStage = async (req, res) => {
 
       const formData = new FormData();
       const fileBlob = new Blob([req.file.buffer], { type: req.file.mimetype || 'image/jpeg' });
+      formData.append('item_id', String(itemId));
+      formData.append('unit_no', String(unitNo));
       formData.append('photo', fileBlob, req.file.originalname || `${transactionId}_${stage}.jpg`);
       if (workersInput) {
         formData.append('workers', typeof workersInput === 'string' ? workersInput : JSON.stringify(workersInput));
@@ -568,24 +625,14 @@ export const updateTakeHomeStage = async (req, res) => {
 
       // Update status in tr_transactions & tracking log if needed
       try {
-        if (stage === 'diambil') {
-          await cleanoxPosPool.query(
-            `UPDATE tr_transactions SET status = 'In_Progress', updated_at = NOW() WHERE id = ? AND status = 'Scheduled'`,
-            [transactionId]
-          );
-        } else if (stage === 'pengantaran') {
-          await cleanoxPosPool.query(
-            `UPDATE tr_transactions SET status = 'Done', updated_at = NOW() WHERE id = ?`,
-            [transactionId]
-          );
-        }
+        await markTransactionStarted(cleanoxPosPool, transactionId, stage);
 
         await cleanoxPosPool.query(
           `INSERT INTO tr_tracking (transaction_id, status, title, description, created_by, created_at)
            VALUES (?, ?, ?, ?, ?, NOW())`,
           [
             transactionId,
-            stage === 'pengantaran' ? 'Done' : 'In_Progress',
+            'In_Progress',
             `Take Home: ${TAKEHOME_STAGE_LABELS[stage]}`,
             `Pembaruan stage ${TAKEHOME_STAGE_LABELS[stage]} melalui Cleanox Main App`,
             req.user?.id || null,
@@ -596,8 +643,8 @@ export const updateTakeHomeStage = async (req, res) => {
       }
 
       const [[updated]] = await cleanoxPosPool.query(
-        `SELECT * FROM tr_takehome_progress WHERE transaction_id = ? LIMIT 1`,
-        [transactionId]
+        `SELECT * FROM tr_takehome_progress WHERE transaction_id = ? AND transaction_item_id = ? AND unit_no = ?`,
+        [transactionId, itemId, unitNo]
       );
 
       return res.json({
@@ -636,21 +683,15 @@ export const updateTakeHomeStage = async (req, res) => {
     }
 
     // Ensure tr_takehome_progress row exists
-    let [[progress]] = await connection.query(
-      `SELECT * FROM tr_takehome_progress WHERE transaction_id = ? LIMIT 1 FOR UPDATE`,
-      [transactionId]
+    await connection.query(
+      `INSERT IGNORE INTO tr_takehome_progress (transaction_id, transaction_item_id, unit_no) VALUES (?, ?, ?)`,
+      [transactionId, itemId, unitNo]
     );
-    if (!progress) {
-      await connection.query(
-        `INSERT INTO tr_takehome_progress (transaction_id) VALUES (?)`,
-        [transactionId]
-      );
-      const [[created]] = await connection.query(
-        `SELECT * FROM tr_takehome_progress WHERE transaction_id = ? LIMIT 1 FOR UPDATE`,
-        [transactionId]
-      );
-      progress = created;
-    }
+    const [[progress]] = await connection.query(
+      `SELECT * FROM tr_takehome_progress
+       WHERE transaction_id = ? AND transaction_item_id = ? AND unit_no = ? FOR UPDATE`,
+      [transactionId, itemId, unitNo]
+    );
 
     // Validate sequential stage progression
     const stageIdx = TAKEHOME_STAGE_ORDER.indexOf(stage);
@@ -694,22 +735,11 @@ export const updateTakeHomeStage = async (req, res) => {
            ${cols.at} = ?,
            status = ?,
            updated_at = NOW()
-       WHERE transaction_id = ?`,
-      [savedFile, savedPath, JSON.stringify(workers), atValue, stage, transactionId]
+       WHERE id = ?`,
+      [savedFile, savedPath, JSON.stringify(workers), atValue, stage, progress.id]
     );
 
-    // Update status in tr_transactions if needed
-    if (stage === 'diambil' && tx.status === 'Scheduled') {
-      await connection.query(
-        `UPDATE tr_transactions SET status = 'In_Progress', updated_at = NOW() WHERE id = ?`,
-        [transactionId]
-      );
-    } else if (stage === 'pengantaran') {
-      await connection.query(
-        `UPDATE tr_transactions SET status = 'Done', updated_at = NOW() WHERE id = ?`,
-        [transactionId]
-      );
-    }
+    await markTransactionStarted(connection, transactionId, stage);
 
     // Create tracking log entry in tr_tracking if table exists
     try {
@@ -718,7 +748,7 @@ export const updateTakeHomeStage = async (req, res) => {
          VALUES (?, ?, ?, ?, ?, NOW())`,
         [
           transactionId,
-          stage === 'pengantaran' ? 'Done' : 'In_Progress',
+          'In_Progress',
           `Take Home: ${TAKEHOME_STAGE_LABELS[stage]}`,
           `Pembaruan stage ${TAKEHOME_STAGE_LABELS[stage]} melalui Cleanox Main App`,
           req.user?.id || null,
@@ -732,8 +762,8 @@ export const updateTakeHomeStage = async (req, res) => {
 
     // Fetch updated progress
     const [[updated]] = await cleanoxPosPool.query(
-      `SELECT * FROM tr_takehome_progress WHERE transaction_id = ? LIMIT 1`,
-      [transactionId]
+      `SELECT * FROM tr_takehome_progress WHERE id = ?`,
+      [progress.id]
     );
 
     return res.json({
@@ -766,8 +796,9 @@ export const clearTakeHomeStage = async (req, res) => {
     await connection.beginTransaction();
 
     const [[progress]] = await connection.query(
-      `SELECT * FROM tr_takehome_progress WHERE transaction_id = ? LIMIT 1 FOR UPDATE`,
-      [transactionId]
+      `SELECT * FROM tr_takehome_progress
+       WHERE transaction_id = ? AND transaction_item_id = ? AND unit_no = ? FOR UPDATE`,
+      [transactionId, Number(req.body?.item_id) || 0, Number(req.body?.unit_no) || 0]
     );
     if (!progress) {
       await connection.rollback();
@@ -787,20 +818,20 @@ export const clearTakeHomeStage = async (req, res) => {
 
     const prevStage = startIdx > 0 ? TAKEHOME_STAGE_ORDER[startIdx - 1] : null;
     setClauses.push('status = ?', 'updated_at = NOW()');
-    setParams.push(prevStage, transactionId);
+    setParams.push(prevStage, progress.id);
 
     await connection.query(
       `UPDATE tr_takehome_progress
        SET ${setClauses.join(', ')}
-       WHERE transaction_id = ?`,
+       WHERE id = ?`,
       setParams
     );
 
     await connection.commit();
 
     const [[updated]] = await cleanoxPosPool.query(
-      `SELECT * FROM tr_takehome_progress WHERE transaction_id = ? LIMIT 1`,
-      [transactionId]
+      `SELECT * FROM tr_takehome_progress WHERE id = ?`,
+      [progress.id]
     );
 
     return res.json({
