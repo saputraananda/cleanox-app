@@ -15,6 +15,15 @@ import MobileWorkerPayslipPage from '@mobile/pages/MobileWorkerPayslipPage.jsx';
 import MobileWorkerGroomingPage from '@mobile/pages/MobileWorkerGroomingPage.jsx';
 import MobileWorkerOvertimePage from '@mobile/pages/MobileWorkerOvertimePage.jsx';
 import MobileWorkerAgendaDetailPage from '@mobile/pages/MobileWorkerAgendaDetailPage.jsx';
+import Academy from '@mobile/academy/index.jsx';
+import AcademyTraining from '@mobile/academy/components/TrainingDetail.jsx';
+import AcademyAnswers from '@mobile/academy/components/AnswerReview.jsx';
+import AcademyTest from '@mobile/academy/components/TestPage.jsx';
+import AcademyFeedback from '@mobile/academy/components/FeedbackPage.jsx';
+import AcademyPenilaian from '@mobile/academy/penilaian/index.jsx';
+import AcademyMentorBatch from '@mobile/academy/penilaian/MentorBatch.jsx';
+import AcademyMentorScore from '@mobile/academy/penilaian/MentorScore.jsx';
+import AcademyOjtObserve from '@mobile/academy/penilaian/OjtObserve.jsx';
 
 function withMorningUnlock(page) {
   return (
@@ -139,6 +148,28 @@ const mobileRoutes = [
       </PrivateRoute>
     }
   />,
+  // Alora Academy: rute Waschen Mobile (App.jsx) dengan awalan /mobile-worker.
+  ...[
+    ['/mobile-worker/academy', Academy],
+    ['/mobile-worker/academy/penilaian', AcademyPenilaian],
+    ['/mobile-worker/academy/penilaian/mentor/batch/:batchId', AcademyMentorBatch],
+    ['/mobile-worker/academy/penilaian/mentor/:id', AcademyMentorScore],
+    ['/mobile-worker/academy/penilaian/ojt/:id', AcademyOjtObserve],
+    ['/mobile-worker/academy/:id', AcademyTraining],
+    ['/mobile-worker/academy/:id/answers', AcademyAnswers],
+    ['/mobile-worker/academy/:id/test/:phase', AcademyTest],
+    ['/mobile-worker/academy/:id/feedback', AcademyFeedback],
+  ].map(([path, Page]) => (
+    <Route
+      key={path}
+      path={path}
+      element={
+        <PrivateRoute companyIds={[3]}>
+          <Page />
+        </PrivateRoute>
+      }
+    />
+  )),
 ];
 
 export default mobileRoutes;

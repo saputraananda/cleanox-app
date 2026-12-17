@@ -69,6 +69,22 @@ export const myWaschenPool = mysql.createPool({
   ssl: { rejectUnauthorized: false },
 });
 
+// Alora Academy (training dan OJT), opsi sama dengan academyPool di waschen-mobile/api/db/pool.js.
+export const academyPool = mysql.createPool({
+  host: process.env.DB_ALORA_ACADEMY_HOST || process.env.DB_HOST,
+  port: Number(process.env.DB_ALORA_ACADEMY_PORT || process.env.DB_PORT) || 3306,
+  user: process.env.DB_ALORA_ACADEMY_USER || process.env.DB_USER,
+  password: process.env.DB_ALORA_ACADEMY_PASS || process.env.DB_PASS,
+  database: process.env.DB_ALORA_ACADEMY_NAME,
+  timezone: '+07:00', // WIB — tanpa ini DATETIME dianggap UTC lalu tampil +7 jam di UI
+  // Tanggal dikembalikan sebagai teks "YYYY-MM-DD HH:MM:SS" (WIB) apa adanya; objek Date menjadi UTC saat di-JSON dan jam di UI bergeser -7.
+  dateStrings: true,
+  waitForConnections: true,
+  connectionLimit: 10,
+  queueLimit: 0,
+  connectTimeout: 10000,
+});
+
 export default cleanoxPool;
 
 

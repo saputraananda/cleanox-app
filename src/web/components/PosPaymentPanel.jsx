@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ImagePlus, X } from 'lucide-react';
 import api from '@shared/utils/api.js';
 import ComplaintPicker from '@web/components/ComplaintPicker.jsx';
@@ -109,6 +109,8 @@ export default function PosPaymentPanel({
   const isCollaboration = methodGroup === COLLABORATION_GROUP;
   const isCompensation = methodGroup === COMPENSATION_METHOD_GROUP;
   const isExclusiveMethod = isCollaboration || isCompensation;
+  const isMemberBalance =
+    Number(paymentMethods.find((method) => String(method.id) === String(methodId))?.requires_member_balance) === 1;
   const effectiveKind = isExclusiveMethod || isBundlePurchase ? KIND_SETTLEMENT : kind;
   const isDp = effectiveKind === KIND_DP;
   const amountNumber = Number(amount);
@@ -118,8 +120,28 @@ export default function PosPaymentPanel({
   if (isDp) excludedGroups.push(COLLABORATION_GROUP, COMPENSATION_METHOD_GROUP);
   if (isBundlePurchase) excludedGroups.push(COMPENSATION_METHOD_GROUP);
 
+  const [memberWallet, setMemberWallet] = useState(null);
+  useEffect(() => {
+    setMemberWallet(null);
+    if (!isMemberBalance) return undefined;
+    let active = true;
+    api
+      .get(`/pos-transactions/${transaction.id}/mywaschen-balance`)
+      .then(({ data }) => active && setMemberWallet(data))
+      .catch(
+        (err) =>
+          active && setMemberWallet({ error: err.response?.data?.message || 'Gagal memuat saldo' })
+      );
+    return () => {
+      active = false;
+    };
+  }, [isMemberBalance, transaction.id, paidAmount]);
+  const payAmount = isDp ? amountNumber : remainingAmount;
+  const memberBalanceBlocked =
+    isMemberBalance && !(memberWallet?.linked && memberWallet.balance >= payAmount);
+
   const settlementBlockedByPricing = !isDp && !isCollaboration && pricingPending;
-  const missingProof = !isCollaboration && draftProofs.length < 1;
+  const missingProof = !isCollaboration && !isMemberBalance && draftProofs.length < 1;
   const dpAmountInvalid = isDp && !(amountNumber > 0 && amountNumber < remainingAmount);
   const compensationDetailMissing =
     isCompensation && (!reason.trim() || !chronology.trim() || !complaint);
@@ -128,6 +150,7 @@ export default function PosPaymentPanel({
     !methodId ||
     !paidDate ||
     missingProof ||
+    memberBalanceBlocked ||
     dpAmountInvalid ||
     compensationDetailMissing ||
     settlementBlockedByPricing;
@@ -189,7 +212,7 @@ export default function PosPaymentPanel({
       <div>
         <p className="text-sm font-semibold text-slate-900">Pembayaran</p>
         <p className="mt-1 text-xs text-slate-500">
-          Catat DP dan pelunasan. Setiap pembayaran wajib punya bukti (kecuali Collaboration).
+          Catat DP dan pelunasan. Setiap pembayaran wajib punya bukti (kecuali Collaboration dan Saldo Customer).
           Pelunasan otomatis sebesar sisa tagihan. Compensation: harga layanan 50%, alasan dan
           kronologi wajib, dan hanya sebagai pembayaran tunggal.
         </p>
@@ -346,6 +369,27 @@ export default function PosPaymentPanel({
               onChange={handleMethodChange}
               excludeGroups={excludedGroups}
             />
+            {isMemberBalance && (
+              <div
+                className={`rounded-xl border px-3 py-2 text-sm ${
+                  memberWallet && memberBalanceBlocked
+                    ? 'border-rose-200 bg-rose-50 text-rose-800'
+                    : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                }`}
+              >
+                {!memberWallet && 'Memuat saldo...'}
+                {memberWallet?.error}
+                {memberWallet?.linked === false &&
+                  'Customer belum terhubung ke MyWaschen. Hubungkan di halaman Customer.'}
+                {memberWallet?.linked && (
+                  <>
+                    Saldo MyWaschen {memberWallet.name}: <strong>{formatCurrency(memberWallet.balance)}</strong>
+                    {memberWallet.balance < payAmount && ' · saldo tidak cukup'}
+                    {' · tanpa bukti'}
+                  </>
+                )}
+              </div>
+            )}
             {isCollaboration && (
               <p className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800">
                 Collaboration · pencatatan saja · total Rp 0 · tanpa bukti
@@ -434,47 +478,49 @@ export default function PosPaymentPanel({
             </button>
           </div>
 
-          <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <p className="text-sm font-semibold text-slate-900">Bukti pembayaran</p>
-                <p className="text-xs text-slate-500">
-                  Lampiran untuk pembayaran yang akan disimpan · {draftProofs.length}/10
-                </p>
+          {!isMemberBalance && (
+            <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-sm font-semibold text-slate-900">Bukti pembayaran</p>
+                  <p className="text-xs text-slate-500">
+                    Lampiran untuk pembayaran yang akan disimpan · {draftProofs.length}/10
+                  </p>
+                </div>
+                <div>
+                  <input
+                    ref={proofFileInputRef}
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    className="hidden"
+                    onChange={onProofsSelected}
+                  />
+                  <button
+                    type="button"
+                    disabled={draftProofs.length >= 10 || proofUploading}
+                    onClick={() => proofFileInputRef.current?.click()}
+                    className="inline-flex h-9 items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 text-sm font-semibold text-slate-800 shadow-sm disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <ImagePlus className="h-4 w-4" />
+                    {proofUploading ? 'Mengunggah...' : 'Tambah bukti'}
+                  </button>
+                </div>
               </div>
-              <div>
-                <input
-                  ref={proofFileInputRef}
-                  type="file"
-                  accept="image/*"
-                  multiple
-                  className="hidden"
-                  onChange={onProofsSelected}
+              {draftProofs.length === 0 ? (
+                <p className="text-sm text-slate-500">Belum ada bukti yang diunggah.</p>
+              ) : (
+                <ProofThumbs
+                  proofs={draftProofs}
+                  previewMap={previewMap}
+                  onOpenPreview={onOpenPreview}
+                  onDelete={onDeleteProof}
+                  disabled={proofUploading}
+                  imageClass="h-28"
                 />
-                <button
-                  type="button"
-                  disabled={draftProofs.length >= 10 || proofUploading}
-                  onClick={() => proofFileInputRef.current?.click()}
-                  className="inline-flex h-9 items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 text-sm font-semibold text-slate-800 shadow-sm disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  <ImagePlus className="h-4 w-4" />
-                  {proofUploading ? 'Mengunggah...' : 'Tambah bukti'}
-                </button>
-              </div>
+              )}
             </div>
-            {draftProofs.length === 0 ? (
-              <p className="text-sm text-slate-500">Belum ada bukti yang diunggah.</p>
-            ) : (
-              <ProofThumbs
-                proofs={draftProofs}
-                previewMap={previewMap}
-                onOpenPreview={onOpenPreview}
-                onDelete={onDeleteProof}
-                disabled={proofUploading}
-                imageClass="h-28"
-              />
-            )}
-          </div>
+          )}
         </div>
       ) : (
         canEdit && (

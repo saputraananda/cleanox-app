@@ -23,6 +23,7 @@ import { downloadPosInternalInvoicePdf } from '@web/utils/posInternalInvoicePdf.
 import { downloadPosOrderFormPdf } from '@web/utils/posOrderFormPdf.js';
 import PosTakehomeStageTimeline from '@web/components/PosTakehomeStageTimeline.jsx';
 import PosPaymentPanel from '@web/components/PosPaymentPanel.jsx';
+import PosWorkerAssistPanel from '@web/components/PosWorkerAssistPanel.jsx';
 import PosCareReportModal from '@web/components/PosCareReportModal.jsx';
 import cleanoxLogo from '../../assets/cleanox.png';
 import cleanoxMascot from '../../assets/cleanox-mascot.png';
@@ -310,9 +311,9 @@ export default function PosTransactionDetailPage() {
     await refreshBlobPreviews(needed, setScheduleChangePreviewMap);
   };
 
-  const refreshTakehomePreviews = async (progress) => {
+  const refreshTakehomePreviews = async (units) => {
     const needed = new Map();
-    for (const stage of progress?.stages || []) {
+    for (const stage of (units || []).flatMap((unit) => unit.stages || [])) {
       if (!stage?.photo_path) continue;
       needed.set(stage.photo_path, stage.photo_path);
     }
@@ -348,8 +349,9 @@ export default function PosTransactionDetailPage() {
     }
   };
 
-  const loadData = async () => {
-    setLoading(true);
+  // silent: refresh without unmounting the page, so open panels keep their state.
+  const loadData = async ({ silent = false } = {}) => {
+    if (!silent) setLoading(true);
     setError('');
     try {
       const [detailRes, paymentRes, serviceRes, discountRes] = await Promise.all([
@@ -416,7 +418,7 @@ export default function PosTransactionDetailPage() {
           ...(nextDetail.payments || []).flatMap((payment) => payment.proofs),
         ]),
         refreshScheduleChangePreviews(nextDetail.schedule_changes || []),
-        refreshTakehomePreviews(nextDetail.takehome_progress),
+        refreshTakehomePreviews(nextDetail.takehome_units),
       ]);
     } catch (err) {
       setError(err.response?.data?.message || 'Gagal memuat detail transaksi POS');
@@ -773,7 +775,7 @@ export default function PosTransactionDetailPage() {
     payments = [],
     payment_proofs: paymentProofs = [],
     schedule_changes: scheduleChanges = [],
-    takehome_progress: takehomeProgress,
+    takehome_units: takehomeUnits = [],
     legacy_evidence: legacyEvidence = null,
     customer_bundle: customerBundle = null,
   } = detail;
@@ -2088,6 +2090,15 @@ export default function PosTransactionDetailPage() {
             </button>
           </form>
           )}
+          {!isHistoryEntry && transaction.status !== 'Cancelled' && (
+            <PosWorkerAssistPanel
+              transactionId={id}
+              assignments={assignments}
+              items={items}
+              previewMap={evidencePreviewMap}
+              onChanged={() => loadData({ silent: true })}
+            />
+          )}
             </>
           )}
 
@@ -2313,17 +2324,33 @@ export default function PosTransactionDetailPage() {
         </section>
 
         {isTakeHome ? (
-          <PosTakehomeStageTimeline
-            transactionId={transaction.id}
-            progress={takehomeProgress}
-            previewMap={takehomePreviewMap}
-            workers={workers}
-            disabled={transaction.status === 'Cancelled'}
-            onUpdated={async (nextProgress) => {
-              setDetail((prev) => (prev ? { ...prev, takehome_progress: nextProgress } : prev));
-              await refreshTakehomePreviews(nextProgress);
-            }}
-          />
+          <div className="space-y-3">
+            <h2 className="text-lg font-semibold text-slate-900">Progress Take Home ({takehomeUnits.length} item)</h2>
+            {takehomeUnits.map((unit) => (
+              <details
+                key={`${unit.transaction_item_id}-${unit.unit_no}`}
+                open={takehomeUnits.length === 1}
+                className="rounded-2xl border border-slate-200 bg-slate-50 p-3"
+              >
+                <summary className="cursor-pointer text-sm font-semibold text-slate-800">
+                  {unit.label} · {unit.all_complete ? 'Selesai' : `${unit.stages.filter((s) => s.filled).length}/${unit.stages.length} tahap`}
+                </summary>
+                <div className="mt-3">
+                  <PosTakehomeStageTimeline
+                    transactionId={transaction.id}
+                    progress={unit}
+                    previewMap={takehomePreviewMap}
+                    workers={workers}
+                    disabled={transaction.status === 'Cancelled'}
+                    onUpdated={async (nextProgress) => {
+                      setDetail((prev) => (prev ? { ...prev, takehome_units: nextProgress } : prev));
+                      await refreshTakehomePreviews(nextProgress);
+                    }}
+                  />
+                </div>
+              </details>
+            ))}
+          </div>
         ) : (
         <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
           <h2 className="text-lg font-semibold text-slate-900">Bukti Pengerjaan</h2>

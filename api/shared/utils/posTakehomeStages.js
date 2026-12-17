@@ -2,7 +2,6 @@ export const TAKEHOME_STAGE_ORDER = [
   'diambil',
   'dicuci',
   'packing',
-  'diantar',
   'pengantaran',
 ];
 
@@ -10,7 +9,6 @@ export const TAKEHOME_STAGE_LABELS = {
   diambil: 'Diambil',
   dicuci: 'Dicuci',
   packing: 'Packing',
-  diantar: 'Diantar',
   pengantaran: 'Pengantaran',
 };
 
@@ -49,6 +47,10 @@ export function isStageFilled(row, stage) {
   if (!row || !isValidTakehomeStage(stage)) return false;
   const cols = stageColumns(stage);
   return Boolean(row[cols.at] && row[cols.path]);
+}
+
+export function hasAnyTakehomeStageFilledRow(row) {
+  return TAKEHOME_STAGE_ORDER.some((stage) => isStageFilled(row, stage));
 }
 
 export function getNextTakehomeStage(row) {
@@ -90,7 +92,8 @@ export function mapTakehomeProgressDto(row, { photoPathBuilder } = {}) {
   return {
     id: row.id,
     transaction_id: row.transaction_id,
-    status: row.status || null,
+    // Nota lama: tahap 'diantar' sudah dihapus, tahap terakhir yang tampil adalah packing.
+    status: (row.status === 'diantar' ? 'packing' : row.status) || null,
     next_stage: nextStage,
     all_complete: isAllTakehomeStagesComplete(row),
     stages,

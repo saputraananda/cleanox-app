@@ -352,6 +352,39 @@ export const updateService = async (req, res) => {
   }
 };
 
+export const deleteService = async (req, res) => {
+  const serviceId = Number(req.params.id);
+  if (!serviceId) return res.status(400).json({ message: 'ID service tidak valid' });
+
+  const connection = await cleanoxPool.getConnection();
+  try {
+    await connection.beginTransaction();
+    await connection.query(`DELETE FROM mst_service_promos WHERE service_id = ?`, [serviceId]);
+    await connection.query(`DELETE FROM mst_service_prices WHERE service_id = ?`, [serviceId]);
+    const [result] = await connection.query(`DELETE FROM mst_services WHERE id = ?`, [serviceId]);
+    if (!result.affectedRows) {
+      await connection.rollback();
+      return res.status(404).json({ message: 'Service tidak ditemukan' });
+    }
+    await connection.commit();
+
+    return res.json({ message: 'Service berhasil dihapus' });
+  } catch (error) {
+    await connection.rollback();
+    // Foreign key riwayat (nota, agenda, bundle) menolak penghapusan.
+    if (error.code === 'ER_ROW_IS_REFERENCED_2') {
+      return res.status(409).json({
+        message:
+          'Service sudah dipakai di transaksi, agenda, atau bundle sehingga tidak bisa dihapus. Ubah statusnya menjadi Nonaktif.',
+      });
+    }
+    console.error('[pos-master/deleteService]', error.message);
+    return res.status(500).json({ message: 'Gagal menghapus service' });
+  } finally {
+    connection.release();
+  }
+};
+
 export const listPromos = async (req, res) => {
   const search = String(req.query.search || '').trim();
   const status = String(req.query.status || '').trim();
@@ -589,7 +622,8 @@ export const listPaymentMethods = async (req, res) => {
         code,
         name,
         label,
-        is_active
+        is_active,
+        requires_member_balance
       FROM mst_payment_method
       WHERE 1 = 1`;
     const params = [];

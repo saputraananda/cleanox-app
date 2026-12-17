@@ -10,6 +10,7 @@ import {
   completeTakehomeTaskByTransaction,
   deleteAssignmentPhoto,
   getMyTaskDetail,
+  handleEvidenceUpload,
   listMyTasks,
   listReplacementCandidates,
   listScheduleNotices,
@@ -24,7 +25,6 @@ import {
   submitSurveyExternal,
   submitTakehomeSurveyByTransaction,
   submitTakehomeSurveyExternalByTransaction,
-  taskEvidenceUploadMiddleware,
   takehomeStageUploadMiddleware,
   uploadAfterPhoto,
   uploadBeforePhoto,
@@ -38,18 +38,6 @@ const requireMobileWorker = (req, res, next) => {
     return res.status(403).json({ message: 'Akses task hanya untuk mobile worker company_id = 3' });
   }
   next();
-};
-
-const handleEvidenceUpload = (req, res, next) => {
-  taskEvidenceUploadMiddleware(req, res, (err) => {
-    if (err) {
-      const message = err.code === 'LIMIT_FILE_SIZE'
-        ? 'Ukuran foto evidence melebihi 5 MB'
-        : err.message || 'Upload evidence gagal';
-      return res.status(400).json({ message });
-    }
-    next();
-  });
 };
 
 const handleTakehomeStageUpload = (req, res, next) => {

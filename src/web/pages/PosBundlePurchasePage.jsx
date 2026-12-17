@@ -514,7 +514,9 @@ export default function PosBundlePurchasePage() {
                       <div className="block space-y-1.5 sm:col-span-2">
                         <span className={labelEyebrowClass}>Metode bayar</span>
                         <PaymentMethodPicker
-                          paymentMethods={paymentMethods}
+                          paymentMethods={paymentMethods.filter(
+                            (method) => Number(method.requires_member_balance) !== 1
+                          )}
                           value={paymentMethodId}
                           onChange={(methodId) => setPaymentMethodId(methodId)}
                           excludeGroups={[COMPENSATION_METHOD_GROUP]}

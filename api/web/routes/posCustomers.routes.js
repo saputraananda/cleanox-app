@@ -7,11 +7,15 @@ import {
   ensureLegacyCustomer,
   getPosCustomerAddresses,
   getPosCustomerDetail,
+  getPosCustomerMyWaschenLink,
   getPosCustomerTransactions,
   getPosCustomers,
   getWaschenEmployees,
   getWaschenReferralBranches,
+  linkPosCustomerToMyWaschen,
   patchPosCustomerAddress,
+  searchMyWaschenCustomersHandler,
+  unlinkPosCustomerFromMyWaschen,
   setPrimaryPosCustomerAddress,
   updatePosCustomer,
   updatePosCustomerAddress,
@@ -41,12 +45,18 @@ router.use(authorizePosAccess);
 router.get('/waschen-referral-branches', getWaschenReferralBranches);
 router.get('/waschen-employees', getWaschenEmployees);
 router.post('/ensure-legacy', ensureLegacyCustomer);
+router.get('/mywaschen/search', searchMyWaschenCustomersHandler);
 router.get('/', getPosCustomers);
 router.get('/:id', getPosCustomerDetail);
 router.get('/:id/transactions', getPosCustomerTransactions);
 router.post('/', createPosCustomer);
 router.patch('/:id/address', patchPosCustomerAddress);
 router.put('/:id', updatePosCustomer);
+
+// Hubungan manual ke customer MyWaschen (saldo)
+router.get('/:id/mywaschen', getPosCustomerMyWaschenLink);
+router.put('/:id/mywaschen', linkPosCustomerToMyWaschen);
+router.delete('/:id/mywaschen', unlinkPosCustomerFromMyWaschen);
 
 // Customer Address Book routes
 router.get('/:id/addresses', getPosCustomerAddresses);

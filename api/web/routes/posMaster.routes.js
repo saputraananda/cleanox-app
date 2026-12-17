@@ -6,6 +6,7 @@ import {
   listServices,
   createService,
   updateService,
+  deleteService,
   listPromos,
   getPromoDetail,
   createPromo,
@@ -49,6 +50,7 @@ router.get('/satuans', listSatuans);
 router.get('/services', listServices);
 router.post('/services', createService);
 router.put('/services/:id', updateService);
+router.delete('/services/:id', deleteService);
 
 router.get('/payment-methods', listPaymentMethods);
 router.get('/complaints', listComplaints);

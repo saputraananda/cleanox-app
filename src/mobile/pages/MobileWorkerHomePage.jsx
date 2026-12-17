@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Camera, ClipboardList, Sparkles, ArrowRight, Clock3, XCircle, CalendarDays, FileText, UserRound, Lock, Banknote, Trophy, Receipt } from 'lucide-react';
+import { Camera, ClipboardList, Sparkles, ArrowRight, Clock3, XCircle, CalendarDays, FileText, UserRound, Lock, Banknote, Trophy, Receipt, GraduationCap, ClipboardCheck } from 'lucide-react';
 import { getUser, getToken, setAuth } from '@shared/utils/auth.js';
 import { resolveAvatarUrl, getInitials } from '@shared/utils/avatar.js';
 import api from '@shared/utils/api.js';
@@ -73,6 +73,20 @@ const MENU_ITEMS = [
     description: 'Lihat & unduh slip gaji',
     icon: Receipt,
     to: '/mobile-worker/payslip',
+    requiresMorningUnlock: false,
+  },
+  {
+    title: 'Training',
+    description: 'Test, feedback, dan rapor',
+    icon: GraduationCap,
+    to: '/mobile-worker/academy',
+    requiresMorningUnlock: false,
+  },
+  {
+    title: 'Penilaian',
+    description: 'Nilai peserta dan OJT',
+    icon: ClipboardCheck,
+    to: '/mobile-worker/academy/penilaian',
     requiresMorningUnlock: false,
   },
 ];

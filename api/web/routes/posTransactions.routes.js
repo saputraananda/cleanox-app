@@ -5,6 +5,7 @@ import {
   getPosServices,
   getPosSummary,
   getPosTransactionDetail,
+  getPosTransactionMyWaschenBalance,
   getPosTransactions,
   getPosCalendar,
   getPosWorkers,
@@ -43,25 +44,21 @@ import {
   uploadPosTakehomeStageEvidence,
 } from '../controllers/posTransactions.controller.js';
 import { getCareReportTips } from '../controllers/posMaster.controller.js';
+import { authorizePosAccess } from './posAuthorize.js';
+import { actAsWorker } from '../middleware/actAsWorker.middleware.js';
+import {
+  acceptTask,
+  completeTask,
+  deleteAssignmentPhoto,
+  handleEvidenceUpload,
+  startTask,
+  submitSurveyExternal,
+  uploadAfterPhoto,
+  uploadBeforePhoto,
+  upsertItemWorkNote,
+} from '../../mobile/controllers/mobileTasks.controller.js';
 
 const router = Router();
-
-
-const authorizePosAccess = (req, res, next) => {
-  const role = req.user?.role;
-  const isManagement = req.user?.isManagement;
-  const companyId = req.user?.company_id;
-
-  if (companyId !== 1 && !isManagement) {
-    return res.status(403).json({ message: 'Akses POS hanya untuk company_id = 1' });
-  }
-
-  if (['admin', 'management'].includes(role) || isManagement) {
-    return next();
-  }
-
-  return res.status(403).json({ message: 'Akses ditolak: hanya admin atau management' });
-};
 
 const handleCustomerPhotoUpload = (req, res, next) => {
   customerPhotoUploadMiddleware(req, res, (err) => {
@@ -131,6 +128,7 @@ router.get('/:id', getPosTransactionDetail);
 
 router.post('/', createPosTransaction);
 router.patch('/:id/status', updatePosTransactionStatus);
+router.get('/:id/mywaschen-balance', getPosTransactionMyWaschenBalance);
 router.post('/:id/payments', addPosTransactionPayment);
 router.post('/:id/payments/:paymentId/void', voidPosTransactionPayment);
 router.patch('/:id/header-offers', updatePosTransactionHeaderOffers);
@@ -144,6 +142,17 @@ router.post('/:id/items', addPosTransactionItem);
 router.patch('/:id/reschedule', handleScheduleProofUpload, reschedulePosTransaction);
 router.patch('/:id/cancel', handleScheduleProofUpload, cancelPosTransaction);
 router.patch('/:id/assignments', updatePosAssignments);
+
+// Backup for a daily worker who cannot update: the admin runs the mobile handlers for them.
+const assist = '/:id/assignments/:assignmentId/assist';
+router.post(`${assist}/accept`, actAsWorker('menerima tugas'), acceptTask);
+router.post(`${assist}/start`, handleEvidenceUpload, actAsWorker('memulai pengerjaan'), startTask);
+router.post(`${assist}/before-photo`, handleEvidenceUpload, actAsWorker('mengunggah foto before'), uploadBeforePhoto);
+router.post(`${assist}/after-photo`, handleEvidenceUpload, actAsWorker('mengunggah foto after'), uploadAfterPhoto);
+router.delete(`${assist}/photos/:photoId`, actAsWorker('menghapus foto'), deleteAssignmentPhoto);
+router.put(`${assist}/items/:itemId/work-note`, actAsWorker('mengisi catatan layanan'), upsertItemWorkNote);
+router.post(`${assist}/survey-external`, actAsWorker('menandai survey eksternal'), submitSurveyExternal);
+router.post(`${assist}/complete`, actAsWorker('menyelesaikan tugas'), completeTask);
 router.patch('/:id/takehome-stages/:stage', updatePosTakehomeStage);
 router.post('/:id/takehome-stages/:stage/clear', clearPosTakehomeStage);
 router.post(

@@ -24,12 +24,17 @@ import { finalizeGeneralCleaningPricing } from '../../shared/utils/posGeneralCle
 import {
   TAKEHOME_STAGE_LABELS,
   getNextTakehomeStage,
-  isAllTakehomeStagesComplete,
   isValidTakehomeStage,
-  mapTakehomeProgressDto,
   mergeWorkers,
   stageColumns,
 } from '../../shared/utils/posTakehomeStages.js';
+import {
+  areAllUnitsComplete,
+  ensureTakehomeUnit,
+  loadTakehomeUnits,
+  loadTakehomeUnitsByTransactionIds,
+  mapTakehomeUnitsDto,
+} from '../../shared/utils/posTakehomeUnits.js';
 import {
   deriveTakehomeMobileStatus,
   ensureTakehomeParticipation,
@@ -56,6 +61,8 @@ import {
   evaluateItemEvidenceCompletion,
   MAX_PHOTOS_PER_KIND_PER_ITEM,
 } from '../../shared/utils/posSharedTaskEvidence.js';
+import { ADMIN_ARRIVAL_LOCATION, hasArrivalProof } from '../../shared/utils/posArrivalProof.js';
+import { parseAdminWorkTime, parseWorkDateTime } from '../../shared/utils/posAdminWorkTime.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -86,6 +93,18 @@ export const taskEvidenceUploadMiddleware = upload.fields([
   { name: 'after_photo', maxCount: 1 },
   { name: 'takehome_photo', maxCount: 1 },
 ]);
+
+export const handleEvidenceUpload = (req, res, next) => {
+  taskEvidenceUploadMiddleware(req, res, (err) => {
+    if (err) {
+      const message = err.code === 'LIMIT_FILE_SIZE'
+        ? 'Ukuran foto evidence melebihi 5 MB'
+        : err.message || 'Upload evidence gagal';
+      return res.status(400).json({ message });
+    }
+    next();
+  });
+};
 
 const takehomePhotoUpload = multer({
   storage: multer.memoryStorage(),
@@ -339,32 +358,48 @@ function toMobileTakehomePhotoPath(photoFile) {
   return `/mobile-tasks/takehome-file/${path.basename(String(photoFile))}`;
 }
 
-async function getTakehomeProgressByTransactionId(transactionId, connection = cleanoxPool) {
-  const [[row]] = await connection.query(
-    `SELECT * FROM tr_takehome_progress WHERE transaction_id = ? LIMIT 1`,
-    [transactionId]
-  );
-  return row || null;
-}
-
-async function ensureTakehomeProgress(connection, transactionId) {
-  const existing = await getTakehomeProgressByTransactionId(transactionId, connection);
-  if (existing) return existing;
-  await connection.query(
-    `INSERT INTO tr_takehome_progress (transaction_id) VALUES (?)`,
-    [transactionId]
-  );
-  return getTakehomeProgressByTransactionId(transactionId, connection);
-}
-
-async function saveTakehomeStagePhoto(transactionId, stage, file) {
-  const fileName = `${transactionId}_${stage}_${Date.now()}.jpg`;
+async function saveTakehomeStagePhoto(transactionId, stage, unit, file) {
+  const fileName = `${transactionId}_${stage}_${unit.transaction_item_id}-${unit.unit_no}_${Date.now()}.jpg`;
   const filePath = path.join(TAKEHOME_EVIDENCE_BASE, fileName);
   fs.writeFileSync(filePath, file.buffer);
   return {
     file: fileName,
     path: toMobileTakehomePhotoPath(fileName),
   };
+}
+
+/** Simpan foto satu tahap untuk satu unit. Mengembalikan { error } bila unit/urutan tidak sah. */
+async function saveTakehomeUnitStage(connection, { transactionId, stage, body, file, employeeId, employeeName }) {
+  const unit = await ensureTakehomeUnit(connection, transactionId, body);
+  if (!unit) return { error: 'Item take-home tidak valid' };
+
+  const nextStage = getNextTakehomeStage(unit.progress);
+  if (nextStage !== stage) {
+    return {
+      error: nextStage
+        ? `Stage berikutnya adalah ${TAKEHOME_STAGE_LABELS[nextStage]}`
+        : 'Semua stage take-home sudah lengkap',
+    };
+  }
+
+  const cols = stageColumns(stage);
+  const saved = await saveTakehomeStagePhoto(transactionId, stage, unit, file);
+  const merged = mergeWorkers(unit.progress[cols.by], [
+    { employee_id: Number(employeeId), employee_name: employeeName },
+  ]);
+
+  await connection.query(
+    `UPDATE tr_takehome_progress
+     SET ${cols.by} = ?,
+         ${cols.at} = NOW(),
+         ${cols.file} = ?,
+         ${cols.path} = ?,
+         status = ?,
+         updated_at = NOW()
+     WHERE id = ?`,
+    [JSON.stringify(merged), saved.file, saved.path, stage, unit.progress.id]
+  );
+  return { unit };
 }
 
 function parseSurveyAnswers(value) {
@@ -377,7 +412,7 @@ function parseSurveyAnswers(value) {
   }
 }
 
-function mapEvidence(row, photos = [], takehomeProgress = null, shared = null, itemEvidenceContext = null) {
+function mapEvidence(row, photos = [], takehomeUnits = [], shared = null, itemEvidenceContext = null) {
   const serviceMode = String(row.service_mode || 'home_service');
   const isHome = serviceMode !== 'take_home';
   const ownSplit = splitPhotosByKind(photos);
@@ -415,9 +450,7 @@ function mapEvidence(row, photos = [], takehomeProgress = null, shared = null, i
   const hasSurvey = Boolean(survey.hasSurvey);
 
   const sharedArrival = shared?.arrival || null;
-  const ownHasArrival = Boolean(
-    row.arrival_photo_path && row.arrival_latitude != null && row.arrival_longitude != null
-  );
+  const ownHasArrival = hasArrivalProof(row);
   const hasArrival = Boolean(sharedArrival?.hasArrival || ownHasArrival);
   const arrivalPhotoPath =
     row.arrival_photo_path || sharedArrival?.photo_path || null;
@@ -437,12 +470,12 @@ function mapEvidence(row, photos = [], takehomeProgress = null, shared = null, i
     row.arrival_location_name || sharedArrival?.location_name || null;
   const arrivalAt = row.arrival_at || sharedArrival?.at || null;
 
-  const takehomeDto =
+  const takehomeUnitsDto =
     serviceMode === 'take_home'
-      ? mapTakehomeProgressDto(takehomeProgress, { photoPathBuilder: toMobileTakehomePhotoPath })
-      : null;
+      ? mapTakehomeUnitsDto(takehomeUnits || [], { photoPathBuilder: toMobileTakehomePhotoPath })
+      : [];
   const hasTakehomeComplete =
-    serviceMode === 'take_home' ? isAllTakehomeStagesComplete(takehomeProgress) : false;
+    serviceMode === 'take_home' ? areAllUnitsComplete(takehomeUnits || []) : false;
 
   const canComplete =
     serviceMode === 'take_home'
@@ -485,7 +518,7 @@ function mapEvidence(row, photos = [], takehomeProgress = null, shared = null, i
     has_survey: hasSurvey,
     has_takehome_complete: hasTakehomeComplete,
     can_complete: canComplete,
-    takehome: takehomeDto,
+    takehome_units: takehomeUnitsDto,
   };
 }
 
@@ -493,13 +526,13 @@ function mapTaskRow(
   row,
   photos = [],
   customerPhotos = [],
-  takehomeProgress = null,
+  takehomeUnits = [],
   serviceLabel = null,
   shared = null,
   itemEvidenceContext = null,
   options = {}
 ) {
-  const evidence = mapEvidence(row, photos, takehomeProgress, shared, itemEvidenceContext);
+  const evidence = mapEvidence(row, photos, takehomeUnits, shared, itemEvidenceContext);
   const status = options.statusOverride || row.assignment_status;
   return {
     assignment_id: row.id != null ? row.id : null,
@@ -516,7 +549,7 @@ function mapTaskRow(
     task_kind: options.taskKind || (isTakeHomeServiceMode(row.service_mode) ? 'take_home' : 'pos'),
     can_ambil: Boolean(options.canAmbil),
     evidence,
-    takehome: evidence.takehome,
+    takehome_units: evidence.takehome_units,
     customer_photos: customerPhotos,
     bundle_timer_seconds: resolveBundleTimerSeconds(row),
     transaction: {
@@ -738,13 +771,8 @@ export const listMyTasks = async (req, res) => {
         takehomeAssignmentsByTx.get(txId).push(row);
       }
 
-      const [progressRows] = await cleanoxPool.query(
-        `SELECT * FROM tr_takehome_progress WHERE transaction_id IN (?)`,
-        [takehomeTxIds]
-      );
-      for (const progress of progressRows || []) {
-        takehomeMap.set(Number(progress.transaction_id), progress);
-      }
+      const unitsByTransaction = await loadTakehomeUnitsByTransactionIds(cleanoxPool, takehomeTxIds);
+      for (const [txId, units] of unitsByTransaction) takehomeMap.set(txId, units);
     }
 
     const sharedMap = await loadSharedEvidenceByTransactionIds(cleanoxPool, [
@@ -756,13 +784,13 @@ export const listMyTasks = async (req, res) => {
     for (const tx of takehomeTxRows) {
       const txId = Number(tx.transaction_id);
       const assignments = takehomeAssignmentsByTx.get(txId) || [];
-      const progress = takehomeMap.get(txId) || null;
+      const units = takehomeMap.get(txId) || [];
       const shared = sharedMap.get(txId) || null;
       const hasSurvey = Boolean(shared?.survey?.hasSurvey);
       const derived = deriveTakehomeMobileStatus({
         transaction: tx,
         assignments,
-        progress,
+        units,
         hasSurvey,
       });
       if (derived === 'Cancelled') continue;
@@ -772,7 +800,7 @@ export const listMyTasks = async (req, res) => {
       const started = hasTakehomeStarted({
         transaction: tx,
         assignments,
-        progress,
+        units,
       });
 
       const syntheticRow = {
@@ -814,7 +842,7 @@ export const listMyTasks = async (req, res) => {
 
       takehomePoolTasks.push({
         row: syntheticRow,
-        progress,
+        units,
         shared,
         derived,
         canAmbil: derived === 'In_Schedule' && !started,
@@ -864,12 +892,12 @@ export const listMyTasks = async (req, res) => {
       );
     });
 
-    const takehomeTasks = takehomePoolTasks.map(({ row, progress, shared, derived, canAmbil }) =>
+    const takehomeTasks = takehomePoolTasks.map(({ row, units, shared, derived, canAmbil }) =>
       mapTaskRow(
         row,
         row.id ? photosMap.get(Number(row.id)) || [] : [],
         customerPhotosMap.get(Number(row.transaction_id)) || [],
-        progress,
+        units,
         serviceLabelMap.get(Number(row.transaction_id)) || null,
         shared,
         null,
@@ -931,16 +959,16 @@ export const getMyTaskDetail = async (req, res) => {
       String(row.service_mode) !== 'take_home'
         ? await buildItemEvidenceContext(cleanoxPool, row.transaction_id, items)
         : null;
-    const takehomeProgress =
+    const takehomeUnits =
       String(row.service_mode) === 'take_home'
-        ? await getTakehomeProgressByTransactionId(row.transaction_id)
-        : null;
+        ? await loadTakehomeUnits(cleanoxPool, row.transaction_id)
+        : [];
     return res.json({
       task: mapTaskRow(
         row,
         photosMap.get(Number(row.id)) || [],
         customerPhotosMap.get(Number(row.transaction_id)) || [],
-        takehomeProgress,
+        takehomeUnits,
         serviceLabelMap.get(Number(row.transaction_id)) || null,
         shared,
         itemEvidenceContext
@@ -1076,7 +1104,8 @@ export const startTask = async (req, res) => {
   const files = req.files || {};
   const latitude = req.body.latitude != null && req.body.latitude !== '' ? Number(req.body.latitude) : null;
   const longitude = req.body.longitude != null && req.body.longitude !== '' ? Number(req.body.longitude) : null;
-  const locationName = req.body.location_name || null;
+  const isAdmin = Boolean(req.actingAdmin);
+  const locationName = isAdmin ? ADMIN_ARRIVAL_LOCATION : req.body.location_name || null;
 
   if (!assignmentId) {
     return res.status(400).json({ message: 'ID assignment tidak valid' });
@@ -1108,7 +1137,6 @@ export const startTask = async (req, res) => {
     const isTakeHome = String(row.service_mode) === 'take_home';
 
     if (isTakeHome) {
-      await ensureTakehomeProgress(connection, row.transaction_id);
       await connection.query(
         `UPDATE tr_worker_assignments
          SET assignment_status = 'On_Progress',
@@ -1137,9 +1165,19 @@ export const startTask = async (req, res) => {
       await connection.rollback();
       return res.status(400).json({ message: 'Foto bukti kedatangan wajib diambil' });
     }
-    if (latitude == null || Number.isNaN(latitude) || longitude == null || Number.isNaN(longitude)) {
+    if (!isAdmin && (latitude == null || Number.isNaN(latitude) || longitude == null || Number.isNaN(longitude))) {
       await connection.rollback();
       return res.status(400).json({ message: 'Lokasi GPS wajib disertakan bersama foto kedatangan' });
+    }
+
+    let adminStartedAt = null;
+    if (isAdmin) {
+      try {
+        adminStartedAt = parseWorkDateTime(req.body.started_at, 'Jam mulai').sql;
+      } catch (error) {
+        await connection.rollback();
+        return res.status(400).json({ message: error.message });
+      }
     }
 
     const arrivalPhoto = await saveTaskEvidencePhoto(
@@ -1152,21 +1190,23 @@ export const startTask = async (req, res) => {
     await connection.query(
       `UPDATE tr_worker_assignments
        SET assignment_status = 'On_Progress',
-           started_at = NOW(),
+           started_at = COALESCE(?, NOW()),
            arrival_photo_file = ?,
            arrival_photo_path = ?,
            arrival_latitude = ?,
            arrival_longitude = ?,
            arrival_location_name = ?,
-           arrival_at = NOW(),
+           arrival_at = COALESCE(?, NOW()),
            updated_at = NOW()
        WHERE id = ?`,
       [
+        adminStartedAt,
         arrivalPhoto.file,
         arrivalPhoto.path,
         latitude,
         longitude,
         locationName,
+        adminStartedAt,
         assignmentId,
       ]
     );
@@ -1236,63 +1276,44 @@ export const advanceTakehomeStage = async (req, res) => {
       return res.status(409).json({ message: 'Hanya task On Progress yang bisa mengisi stage' });
     }
 
-    const progress = await ensureTakehomeProgress(connection, row.transaction_id);
-    const nextStage = getNextTakehomeStage(progress);
-    if (nextStage !== stage) {
+    const { error, unit } = await saveTakehomeUnitStage(connection, {
+      transactionId: row.transaction_id,
+      stage,
+      body: req.body,
+      file: req.file,
+      employeeId,
+      employeeName: row.employee_name || `Pekerja #${employeeId}`,
+    });
+    if (error) {
       await connection.rollback();
-      return res.status(400).json({
-        message: nextStage
-          ? `Stage berikutnya adalah ${TAKEHOME_STAGE_LABELS[nextStage]}`
-          : 'Semua stage take-home sudah lengkap',
-      });
+      return res.status(400).json({ message: error });
     }
-
-    const cols = stageColumns(stage);
-    const saved = await saveTakehomeStagePhoto(row.transaction_id, stage, req.file);
-    const merged = mergeWorkers(progress[cols.by], [
-      {
-        employee_id: Number(employeeId),
-        employee_name: row.employee_name || `Pekerja #${employeeId}`,
-      },
-    ]);
-
-    await connection.query(
-      `UPDATE tr_takehome_progress
-       SET ${cols.by} = ?,
-           ${cols.at} = NOW(),
-           ${cols.file} = ?,
-           ${cols.path} = ?,
-           status = ?,
-           updated_at = NOW()
-       WHERE transaction_id = ?`,
-      [JSON.stringify(merged), saved.file, saved.path, stage, row.transaction_id]
-    );
 
     await createPosTracking(
       connection,
       row.transaction_id,
       'In_Progress',
       `Take Home: ${TAKEHOME_STAGE_LABELS[stage]}`,
-      `${row.employee_name} menyelesaikan stage ${TAKEHOME_STAGE_LABELS[stage]} untuk ${row.customer_name}`,
+      `${row.employee_name} menyelesaikan stage ${TAKEHOME_STAGE_LABELS[stage]} (${unit.label}) untuk ${row.customer_name}`,
       employeeId
     );
 
     await connection.commit();
 
-    const updatedProgress = await getTakehomeProgressByTransactionId(row.transaction_id);
+    const updatedUnits = await loadTakehomeUnits(cleanoxPool, row.transaction_id);
     const photosMap = await listAssignmentPhotos([assignmentId]);
     const refreshed = await getAssignmentOwnedByUser(assignmentId, employeeId);
     const shared = await buildSharedContextForRow(refreshed || row);
 
     return res.json({
       message: `Stage ${TAKEHOME_STAGE_LABELS[stage]} tersimpan`,
-      takehome: mapTakehomeProgressDto(updatedProgress, {
+      takehome_units: mapTakehomeUnitsDto(updatedUnits, {
         photoPathBuilder: toMobileTakehomePhotoPath,
       }),
       evidence: mapEvidence(
         refreshed || row,
         photosMap.get(assignmentId) || [],
-        updatedProgress,
+        updatedUnits,
         shared
       ),
     });
@@ -1794,12 +1815,12 @@ export const submitSurvey = async (req, res) => {
       return res.status(409).json({ message: 'Survey hanya untuk task On Progress' });
     }
     const photosMap = await listAssignmentPhotos([assignmentId]);
-    const takehomeProgress =
+    const takehomeUnits =
       String(row.service_mode) === 'take_home'
-        ? await getTakehomeProgressByTransactionId(row.transaction_id)
-        : null;
+        ? await loadTakehomeUnits(cleanoxPool, row.transaction_id)
+        : [];
     const shared = await buildSharedContextForRow(row);
-    const evidence = mapEvidence(row, photosMap.get(assignmentId) || [], takehomeProgress, shared);
+    const evidence = mapEvidence(row, photosMap.get(assignmentId) || [], takehomeUnits, shared);
     if (String(row.service_mode) === 'take_home') {
       if (!evidence.has_takehome_complete) {
         return res.status(400).json({
@@ -1864,7 +1885,7 @@ export const submitSurvey = async (req, res) => {
       evidence: mapEvidence(
         refreshed || row,
         photosMap.get(assignmentId) || [],
-        takehomeProgress,
+        takehomeUnits,
         sharedAfter
       ),
     });
@@ -1892,12 +1913,12 @@ export const submitSurveyExternal = async (req, res) => {
     }
 
     const photosMap = await listAssignmentPhotos([assignmentId]);
-    const takehomeProgress =
+    const takehomeUnits =
       String(row.service_mode) === 'take_home'
-        ? await getTakehomeProgressByTransactionId(row.transaction_id)
-        : null;
+        ? await loadTakehomeUnits(cleanoxPool, row.transaction_id)
+        : [];
     const shared = await buildSharedContextForRow(row);
-    const evidence = mapEvidence(row, photosMap.get(assignmentId) || [], takehomeProgress, shared);
+    const evidence = mapEvidence(row, photosMap.get(assignmentId) || [], takehomeUnits, shared);
 
     if (String(row.service_mode) === 'take_home') {
       if (!evidence.has_takehome_complete) {
@@ -1931,7 +1952,7 @@ export const submitSurveyExternal = async (req, res) => {
       evidence: mapEvidence(
         refreshed || row,
         photosMap.get(assignmentId) || [],
-        takehomeProgress,
+        takehomeUnits,
         sharedAfter
       ),
     });
@@ -1944,9 +1965,18 @@ export const submitSurveyExternal = async (req, res) => {
 export const completeTask = async (req, res) => {
   const employeeId = req.user?.id;
   const assignmentId = Number(req.params.assignmentId);
-  const completedByBundleTimer = Boolean(
+  const completedByBundleTimer = !req.actingAdmin && Boolean(
     req.body?.completed_by_bundle_timer || req.query?.completed_by_bundle_timer
   );
+
+  let adminWorkTime = null;
+  if (req.actingAdmin) {
+    try {
+      adminWorkTime = parseAdminWorkTime(req.body);
+    } catch (error) {
+      return res.status(400).json({ message: error.message });
+    }
+  }
 
   if (!assignmentId) {
     return res.status(400).json({ message: 'ID assignment tidak valid' });
@@ -1976,12 +2006,12 @@ export const completeTask = async (req, res) => {
     }
 
     const photosMap = await listAssignmentPhotos([assignmentId]);
-    const takehomeProgress =
+    const takehomeUnits =
       String(row.service_mode) === 'take_home'
-        ? await getTakehomeProgressByTransactionId(row.transaction_id, connection)
-        : null;
+        ? await loadTakehomeUnits(connection, row.transaction_id)
+        : [];
     const shared = await buildSharedContextForRow(row);
-    const evidence = mapEvidence(row, photosMap.get(assignmentId) || [], takehomeProgress, shared);
+    const evidence = mapEvidence(row, photosMap.get(assignmentId) || [], takehomeUnits, shared);
 
     if (!completedByBundleTimer) {
       if (!evidence.can_complete) {
@@ -2035,6 +2065,15 @@ export const completeTask = async (req, res) => {
     );
 
     await cascadePeersToDone(connection, row.transaction_id, assignmentId);
+    if (adminWorkTime) {
+      // Pricing reads earliest start to latest finish, so every Done worker gets the admin's times.
+      await connection.query(
+        `UPDATE tr_worker_assignments
+         SET started_at = ?, completed_at = ?, updated_at = NOW()
+         WHERE transaction_id = ? AND assignment_status = 'Done'`,
+        [adminWorkTime.startedAt, adminWorkTime.completedAt, row.transaction_id]
+      );
+    }
     await syncTransactionStatusFromAssignments(connection, row.transaction_id);
 
     const [activeAssignments] = await connection.query(
@@ -2292,7 +2331,7 @@ async function buildTakehomeTaskResponse(tx, assignmentRow, employeeId) {
     `SELECT * FROM tr_worker_assignments WHERE transaction_id = ?`,
     [txId]
   );
-  const progress = await getTakehomeProgressByTransactionId(txId);
+  const units = await loadTakehomeUnits(cleanoxPool, txId);
   const shared = await buildSharedContextForRow({
     transaction_id: txId,
     ...assignmentRow,
@@ -2302,13 +2341,13 @@ async function buildTakehomeTaskResponse(tx, assignmentRow, employeeId) {
   const derived = deriveTakehomeMobileStatus({
     transaction: tx,
     assignments: assignmentRows,
-    progress,
+    units,
     hasSurvey,
   });
   const started = hasTakehomeStarted({
     transaction: tx,
     assignments: assignmentRows,
-    progress,
+    units,
   });
   const row = {
     ...(assignmentRow || {}),
@@ -2335,7 +2374,7 @@ async function buildTakehomeTaskResponse(tx, assignmentRow, employeeId) {
     row,
     assignmentRow?.id ? photosMap.get(Number(assignmentRow.id)) || [] : [],
     customerPhotosMap.get(txId) || [],
-    progress,
+    units,
     serviceLabelMap.get(txId) || null,
     shared,
     null,
@@ -2378,11 +2417,10 @@ export const ambilTakehomeTask = async (req, res) => {
       `SELECT * FROM tr_worker_assignments WHERE transaction_id = ? FOR UPDATE`,
       [transactionId]
     );
-    const progress = await ensureTakehomeProgress(connection, transactionId);
     const alreadyStarted = hasTakehomeStarted({
       transaction: tx,
       assignments: assignmentRows,
-      progress,
+      units: await loadTakehomeUnits(connection, transactionId),
     });
 
     const participation = await ensureTakehomeParticipation(connection, {
@@ -2453,11 +2491,10 @@ export const advanceTakehomeStageByTransaction = async (req, res) => {
       `SELECT * FROM tr_worker_assignments WHERE transaction_id = ? FOR UPDATE`,
       [transactionId]
     );
-    let progress = await ensureTakehomeProgress(connection, transactionId);
     const started = hasTakehomeStarted({
       transaction: tx,
       assignments: assignmentRows,
-      progress,
+      units: await loadTakehomeUnits(connection, transactionId),
     });
     if (!started) {
       await connection.rollback();
@@ -2471,43 +2508,25 @@ export const advanceTakehomeStageByTransaction = async (req, res) => {
       preferStatus: 'On_Progress',
     });
 
-    const nextStage = getNextTakehomeStage(progress);
-    if (nextStage !== stage) {
+    const { error, unit } = await saveTakehomeUnitStage(connection, {
+      transactionId,
+      stage,
+      body: req.body,
+      file: req.file,
+      employeeId,
+      employeeName: participation.employee_name || employeeName,
+    });
+    if (error) {
       await connection.rollback();
-      return res.status(400).json({
-        message: nextStage
-          ? `Stage berikutnya adalah ${TAKEHOME_STAGE_LABELS[nextStage]}`
-          : 'Semua stage take-home sudah lengkap',
-      });
+      return res.status(400).json({ message: error });
     }
-
-    const cols = stageColumns(stage);
-    const saved = await saveTakehomeStagePhoto(transactionId, stage, req.file);
-    const merged = mergeWorkers(progress[cols.by], [
-      {
-        employee_id: Number(employeeId),
-        employee_name: participation.employee_name || employeeName,
-      },
-    ]);
-
-    await connection.query(
-      `UPDATE tr_takehome_progress
-       SET ${cols.by} = ?,
-           ${cols.at} = NOW(),
-           ${cols.file} = ?,
-           ${cols.path} = ?,
-           status = ?,
-           updated_at = NOW()
-       WHERE transaction_id = ?`,
-      [JSON.stringify(merged), saved.file, saved.path, stage, transactionId]
-    );
 
     await createPosTracking(
       connection,
       transactionId,
       'In_Progress',
       `Take Home: ${TAKEHOME_STAGE_LABELS[stage]}`,
-      `${participation.employee_name || employeeName} menyelesaikan stage ${TAKEHOME_STAGE_LABELS[stage]} untuk ${tx.customer_name}`,
+      `${participation.employee_name || employeeName} menyelesaikan stage ${TAKEHOME_STAGE_LABELS[stage]} (${unit.label}) untuk ${tx.customer_name}`,
       employeeId
     );
 
@@ -2516,7 +2535,7 @@ export const advanceTakehomeStageByTransaction = async (req, res) => {
     const task = await buildTakehomeTaskResponse(tx, participation, employeeId);
     return res.json({
       message: `Stage ${TAKEHOME_STAGE_LABELS[stage]} tersimpan`,
-      takehome: task.takehome,
+      takehome_units: task.takehome_units,
       evidence: task.evidence,
       task,
     });
@@ -2568,14 +2587,14 @@ export const submitTakehomeSurveyByTransaction = async (req, res) => {
       `SELECT * FROM tr_worker_assignments WHERE transaction_id = ? FOR UPDATE`,
       [transactionId]
     );
-    const progress = await ensureTakehomeProgress(connection, transactionId);
+    const units = await loadTakehomeUnits(connection, transactionId);
     if (
-      !hasTakehomeStarted({ transaction: tx, assignments: assignmentRows, progress })
+      !hasTakehomeStarted({ transaction: tx, assignments: assignmentRows, units })
     ) {
       await connection.rollback();
       return res.status(409).json({ message: 'Ambil order terlebih dahulu sebelum survey' });
     }
-    if (!isAllTakehomeStagesComplete(progress)) {
+    if (!areAllUnitsComplete(units)) {
       await connection.rollback();
       return res.status(400).json({
         message: 'Lengkapi semua stage take-home (sampai Pengantaran) sebelum mengisi survey',
@@ -2674,14 +2693,14 @@ export const submitTakehomeSurveyExternalByTransaction = async (req, res) => {
       `SELECT * FROM tr_worker_assignments WHERE transaction_id = ? FOR UPDATE`,
       [transactionId]
     );
-    const progress = await ensureTakehomeProgress(connection, transactionId);
+    const units = await loadTakehomeUnits(connection, transactionId);
     if (
-      !hasTakehomeStarted({ transaction: tx, assignments: assignmentRows, progress })
+      !hasTakehomeStarted({ transaction: tx, assignments: assignmentRows, units })
     ) {
       await connection.rollback();
       return res.status(409).json({ message: 'Ambil order terlebih dahulu sebelum survey' });
     }
-    if (!isAllTakehomeStagesComplete(progress)) {
+    if (!areAllUnitsComplete(units)) {
       await connection.rollback();
       return res.status(400).json({
         message: 'Lengkapi semua stage take-home (sampai Pengantaran) sebelum menandai survey eksternal',
@@ -2746,9 +2765,9 @@ export const completeTakehomeTaskByTransaction = async (req, res) => {
       `SELECT * FROM tr_worker_assignments WHERE transaction_id = ? FOR UPDATE`,
       [transactionId]
     );
-    const progress = await ensureTakehomeProgress(connection, transactionId);
+    const units = await loadTakehomeUnits(connection, transactionId);
     if (
-      !hasTakehomeStarted({ transaction: tx, assignments: assignmentRows, progress })
+      !hasTakehomeStarted({ transaction: tx, assignments: assignmentRows, units })
     ) {
       await connection.rollback();
       return res.status(409).json({ message: 'Ambil order terlebih dahulu sebelum menyelesaikan' });
@@ -2766,7 +2785,7 @@ export const completeTakehomeTaskByTransaction = async (req, res) => {
       transaction_id: transactionId,
       service_mode: 'take_home',
     });
-    const evidence = mapEvidence(participation, [], progress, shared);
+    const evidence = mapEvidence(participation, [], units, shared);
     if (!evidence.can_complete) {
       await connection.rollback();
       const missing = [];

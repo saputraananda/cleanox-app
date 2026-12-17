@@ -3,25 +3,16 @@
  * Visibility is transaction-centric; mutations upsert a per-user assignment row.
  */
 
-import {
-  isAllTakehomeStagesComplete,
-  isStageFilled,
-  TAKEHOME_STAGE_ORDER,
-} from './posTakehomeStages.js';
+import { areAllUnitsComplete, hasAnyUnitStageFilled } from './posTakehomeUnits.js';
 
 export function isTakeHomeServiceMode(value) {
   return String(value || '').trim() === 'take_home';
 }
 
-export function hasAnyTakehomeStageFilled(progress) {
-  if (!progress) return false;
-  return TAKEHOME_STAGE_ORDER.some((stage) => isStageFilled(progress, stage));
-}
-
 /**
  * True when someone has already started the shared take-home job.
  */
-export function hasTakehomeStarted({ transaction, assignments = [], progress = null } = {}) {
+export function hasTakehomeStarted({ transaction, assignments = [], units = [] } = {}) {
   const txStatus = String(transaction?.status || transaction?.transaction_status || '');
   if (txStatus === 'In_Progress' || txStatus === 'Completed') return true;
 
@@ -30,7 +21,7 @@ export function hasTakehomeStarted({ transaction, assignments = [], progress = n
     return true;
   }
 
-  return hasAnyTakehomeStageFilled(progress);
+  return hasAnyUnitStageFilled(units);
 }
 
 /**
@@ -40,7 +31,7 @@ export function hasTakehomeStarted({ transaction, assignments = [], progress = n
 export function deriveTakehomeMobileStatus({
   transaction,
   assignments = [],
-  progress = null,
+  units = [],
   hasSurvey = false,
 } = {}) {
   const txStatus = String(transaction?.status || transaction?.transaction_status || '');
@@ -52,8 +43,8 @@ export function deriveTakehomeMobileStatus({
 
   if (txStatus === 'Completed' || hasDone) return 'Done';
 
-  const stagesComplete = isAllTakehomeStagesComplete(progress);
-  if (hasOnProgress || txStatus === 'In_Progress' || hasAnyTakehomeStageFilled(progress)) {
+  const stagesComplete = areAllUnitsComplete(units);
+  if (hasOnProgress || txStatus === 'In_Progress' || hasAnyUnitStageFilled(units)) {
     // Stay On_Progress until someone completes (even if stages+survey already filled).
     if (stagesComplete && hasSurvey && hasDone) return 'Done';
     return 'On_Progress';

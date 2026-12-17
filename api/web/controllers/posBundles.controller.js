@@ -1,4 +1,5 @@
 import cleanoxPool from '../../shared/db/cleanox.js';
+import { normalizePhoneNumber, phoneSearchTerms } from '../../shared/utils/normalizePhoneNumber.js';
 import {
   assertBundleMasterPayload,
   activateCustomerBundleOnPaid,
@@ -304,10 +305,12 @@ export const listCustomerBundleInstances = async (req, res) => {
       whereSql += ` AND (
         c.name LIKE ?
         OR COALESCE(c.phone, '') LIKE ?
+        OR COALESCE(c.phone, '') LIKE ?
         OR cb.bundle_name LIKE ?
       )`;
       const like = `%${search}%`;
-      params.push(like, like, like);
+      const [phoneTerm, altPhoneTerm] = phoneSearchTerms(search);
+      params.push(like, `%${phoneTerm}%`, `%${altPhoneTerm}%`, like);
     }
 
     if (statusFilter === 'active') {
@@ -493,13 +496,19 @@ export const createBundlePurchase = async (req, res) => {
     let selectedPaymentMethod = null;
     if (paymentMethodId != null) {
       const [[method]] = await connection.query(
-        `SELECT id, \`group\` AS method_group, is_active
+        `SELECT id, \`group\` AS method_group, is_active, requires_member_balance
          FROM mst_payment_method WHERE id = ? LIMIT 1`,
         [paymentMethodId]
       );
       if (!method || !Number(method.is_active)) {
         await connection.rollback();
         return res.status(400).json({ message: 'Metode pembayaran tidak valid atau nonaktif' });
+      }
+      if (Number(method.requires_member_balance) === 1) {
+        await connection.rollback();
+        return res.status(400).json({
+          message: 'Saldo Customer dibayar lewat detail nota paket, bukan saat pembelian',
+        });
       }
       if (isCompensationMethod(method)) {
         await connection.rollback();
@@ -529,7 +538,7 @@ export const createBundlePurchase = async (req, res) => {
         transactionNo,
         customer.id,
         customer.name,
-        customer.phone || null,
+        normalizePhoneNumber(customer.phone),
         customer.address || null,
         serviceDate,
         toMoney(bundle.price),

@@ -20,7 +20,6 @@ const STAGES = [
   { key: 'diambil', label: 'Diambil', icon: HandMetal, color: 'blue' },
   { key: 'dicuci', label: 'Dicuci', icon: Shirt, color: 'amber' },
   { key: 'packing', label: 'Packing', icon: Package, color: 'purple' },
-  { key: 'diantar', label: 'Diantar', icon: Truck, color: 'sky' },
   { key: 'pengantaran', label: 'Pengantaran', icon: Navigation, color: 'green' },
 ];
 
@@ -28,7 +27,6 @@ const STAGE_COLORS = {
   blue: { line: 'bg-blue-500', dot: 'bg-blue-500', dotBorder: 'border-blue-200', bg: 'bg-blue-50', text: 'text-blue-700' },
   amber: { line: 'bg-amber-500', dot: 'bg-amber-500', dotBorder: 'border-amber-200', bg: 'bg-amber-50', text: 'text-amber-700' },
   purple: { line: 'bg-purple-500', dot: 'bg-purple-500', dotBorder: 'border-purple-200', bg: 'bg-purple-50', text: 'text-purple-700' },
-  sky: { line: 'bg-sky-500', dot: 'bg-sky-500', dotBorder: 'border-sky-200', bg: 'bg-sky-50', text: 'text-sky-700' },
   green: { line: 'bg-green-500', dot: 'bg-green-500', dotBorder: 'border-green-200', bg: 'bg-green-50', text: 'text-green-700' },
 };
 
@@ -204,6 +202,7 @@ export default function PosTakehomeStageTimeline({
   onUpdated,
 }) {
   const [forms, setForms] = useState({});
+  const unitFields = { item_id: progress.transaction_item_id, unit_no: progress.unit_no };
   const [saving, setSaving] = useState('');
   const [error, setError] = useState('');
 
@@ -282,12 +281,13 @@ export default function PosTakehomeStageTimeline({
       const { data } = await api.patch(
         `/pos-transactions/${transactionId}/takehome-stages/${stageKey}`,
         {
+          ...unitFields,
           workers: selectedWorkers,
           timestamp: getTimestamp(stageKey) || undefined,
         }
       );
       clearFormOverride(stageKey);
-      onUpdated?.(data.takehome_progress);
+      onUpdated?.(data.takehome_units);
     } catch (err) {
       setError(err.response?.data?.message || 'Gagal menyimpan stage');
     } finally {
@@ -302,10 +302,11 @@ export default function PosTakehomeStageTimeline({
     setError('');
     try {
       const { data } = await api.post(
-        `/pos-transactions/${transactionId}/takehome-stages/${stageKey}/clear`
+        `/pos-transactions/${transactionId}/takehome-stages/${stageKey}/clear`,
+        unitFields
       );
       clearFormOverride(stageKey);
-      onUpdated?.(data.takehome_progress);
+      onUpdated?.(data.takehome_units);
     } catch (err) {
       setError(err.response?.data?.message || 'Gagal menghapus stage');
     } finally {
@@ -325,6 +326,7 @@ export default function PosTakehomeStageTimeline({
     try {
       const compressedFile = await compressImageClient(file);
       const formData = new FormData();
+      for (const [name, value] of Object.entries(unitFields)) formData.append(name, value);
       formData.append('photo', compressedFile);
       formData.append('workers', JSON.stringify(selectedWorkers));
       const timestamp = getTimestamp(stageKey);
@@ -335,7 +337,7 @@ export default function PosTakehomeStageTimeline({
         { headers: { 'Content-Type': 'multipart/form-data' } }
       );
       clearFormOverride(stageKey);
-      onUpdated?.(data.takehome_progress);
+      onUpdated?.(data.takehome_units);
     } catch (err) {
       setError(err.response?.data?.message || 'Gagal mengunggah evidence');
     } finally {
@@ -346,9 +348,9 @@ export default function PosTakehomeStageTimeline({
   return (
     <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
       <div>
-        <h2 className="text-lg font-semibold text-slate-900">Progress Take Home</h2>
+        <h3 className="text-sm font-semibold text-slate-900">{progress.label}</h3>
         <p className="mt-1 text-xs text-slate-500">
-          Timeline operasional mirip Cleanox by Waschen. Diisi pekerja; admin bisa lihat dan edit.
+          {progress.all_complete ? 'Semua tahap selesai' : 'Diisi pekerja; admin bisa lihat dan edit.'}
         </p>
       </div>
 

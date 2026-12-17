@@ -102,7 +102,7 @@ const CONFIRM_COPY = {
   },
   start_takehome: {
     title: 'Ambil order take-home?',
-    description: 'Setelah diambil, isi foto stage: Diambil → Dicuci → Packing → Diantar → Pengantaran.',
+    description: 'Setelah diambil, isi foto stage: Diambil → Dicuci → Packing → Pengantaran.',
     confirmLabel: 'Ambil',
   },
   complete: {
@@ -138,6 +138,8 @@ const serviceModeOf = (task) =>
   task?.service_mode || task?.transaction?.service_mode || 'home_service';
 const isTakeHomeTask = (task) => serviceModeOf(task) === 'take_home';
 const isSharedCrewTask = (task) => Number(task?.transaction?.total_people || 0) > 1;
+const takehomePhotoKey = (unit, stage) =>
+  `takehome-${unit.transaction_item_id}-${unit.unit_no}-${stage.key}`;
 const takehomeTxIdOf = (task) => Number(task?.transaction?.id || task?.transaction_id || 0) || null;
 const posTaskKey = (task) =>
   isTakeHomeTask(task) ? `takehome-${takehomeTxIdOf(task)}` : `pos-${task.assignment_id}`;
@@ -183,9 +185,11 @@ const collectEvidencePhotos = (taskList = [], detailsMap = {}) => {
         }
       }
     }
-    for (const stage of evidence.takehome?.stages || task.takehome?.stages || []) {
-      if (stage?.photo_path) {
-        map.set(`takehome-${stage.key}`, stage.photo_path);
+    for (const unit of evidence.takehome_units || task.takehome_units || []) {
+      for (const stage of unit.stages || []) {
+        if (stage?.photo_path) {
+          map.set(takehomePhotoKey(unit, stage), stage.photo_path);
+        }
       }
     }
     for (const photo of task.customer_photos || []) {
@@ -646,6 +650,8 @@ export default function MobileWorkerTasksPage() {
 
       if (target.kind === 'takehome' && target.stage) {
         const formData = new FormData();
+        formData.append('item_id', String(target.itemId));
+        formData.append('unit_no', String(target.unitNo));
         formData.append('photo', file);
         const txId = target.transactionId;
         if (!txId) {
@@ -1091,90 +1097,105 @@ export default function MobileWorkerTasksPage() {
 
                   {task.assignment_status === 'On_Progress' && isTakeHomeTask(task) && (
                     <div className="space-y-3">
-                      {(evidence.takehome?.stages || []).map((stage, idx) => {
-                        const isNext = evidence.takehome?.next_stage === stage.key;
-                        const preview = photoPreviewMap[`takehome-${stage.key}`];
-                        return (
-                          <div
-                            key={stage.key}
-                            className="rounded-[14px] border border-slate-200 bg-[#FAFBFC] p-3 space-y-2"
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <div>
-                                <p className="text-[12px] font-extrabold text-slate-800">
-                                  {idx + 1}. {stage.label}
-                                </p>
-                                <p className="text-[10.5px] text-slate-500">
-                                  {stage.filled
-                                    ? 'Foto tersimpan'
-                                    : isNext
-                                      ? 'Ambil foto untuk lanjut'
-                                      : 'Menunggu stage sebelumnya'}
-                                </p>
-                              </div>
-                              {stage.filled ? (
-                                <CheckCircle2 className="w-5 h-5 text-emerald-500" />
-                              ) : (
-                                <Camera className="w-5 h-5 text-slate-400" />
-                              )}
-                            </div>
-                            {stage.filled && (
-                              <>
-                                {preview ? (
+                      {(evidence.takehome_units || []).map((unit, unitIndex, allUnits) => (
+                        <details
+                          key={`${unit.transaction_item_id}-${unit.unit_no}`}
+                          open={unitIndex === allUnits.findIndex((item) => !item.all_complete)}
+                          className="rounded-[14px] border border-slate-200 bg-white p-3"
+                        >
+                          <summary className="cursor-pointer text-[12px] font-extrabold text-slate-800">
+                            {unit.label} · {unit.all_complete ? 'Selesai' : `${unit.stages.filter((s) => s.filled).length}/${unit.stages.length}`}
+                          </summary>
+                          <div className="mt-3 space-y-3">
+                          {(unit.stages || []).map((stage, idx) => {
+                            const isNext = unit.next_stage === stage.key;
+                            const preview = photoPreviewMap[takehomePhotoKey(unit, stage)];
+                            return (
+                              <div
+                                key={stage.key}
+                                className="rounded-[14px] border border-slate-200 bg-[#FAFBFC] p-3 space-y-2"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <div>
+                                    <p className="text-[12px] font-extrabold text-slate-800">
+                                      {idx + 1}. {stage.label}
+                                    </p>
+                                    <p className="text-[10.5px] text-slate-500">
+                                      {stage.filled
+                                        ? 'Foto tersimpan'
+                                        : isNext
+                                          ? 'Ambil foto untuk lanjut'
+                                          : 'Menunggu stage sebelumnya'}
+                                    </p>
+                                  </div>
+                                  {stage.filled ? (
+                                    <CheckCircle2 className="w-5 h-5 text-emerald-500" />
+                                  ) : (
+                                    <Camera className="w-5 h-5 text-slate-400" />
+                                  )}
+                                </div>
+                                {stage.filled && (
+                                  <>
+                                    {preview ? (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          openPhotoPreviewFromMap(
+                                            takehomePhotoKey(unit, stage),
+                                            `${unit.label} - ${stage.label}`,
+                                            stage.photo_path
+                                          )
+                                        }
+                                        className="block w-full text-left"
+                                      >
+                                        <img
+                                          src={preview}
+                                          alt={stage.label}
+                                          className="h-28 w-full rounded-xl object-cover"
+                                        />
+                                      </button>
+                                    ) : (
+                                      <div className="h-28 w-full rounded-xl bg-slate-200 animate-pulse" />
+                                    )}
+                                    <LihatFotoButton
+                                      onClick={() =>
+                                        openPhotoPreviewFromMap(
+                                          takehomePhotoKey(unit, stage),
+                                          `${unit.label} - ${stage.label}`,
+                                          stage.photo_path
+                                        )
+                                      }
+                                    />
+                                  </>
+                                )}
+                                {isNext && (
                                   <button
                                     type="button"
+                                    disabled={submitting}
                                     onClick={() =>
-                                      openPhotoPreviewFromMap(
-                                        `takehome-${stage.key}`,
-                                        stage.label,
-                                        stage.photo_path
-                                      )
+                                      setCameraTarget({
+                                        assignmentId: task.assignment_id,
+                                        transactionId: takehomeTxIdOf(task),
+                                        kind: 'takehome',
+                                        itemId: unit.transaction_item_id,
+                                        unitNo: unit.unit_no,
+                                        stage: stage.key,
+                                        label: `${unit.label} - ${stage.label}`,
+                                        includeLocation: false,
+                                      })
                                     }
-                                    className="block w-full text-left"
+                                    className="w-full h-[38px] rounded-[12px] border-2 border-dashed border-slate-300 text-slate-600 text-[12px] font-bold flex items-center justify-center gap-1.5 disabled:opacity-60"
                                   >
-                                    <img
-                                      src={preview}
-                                      alt={stage.label}
-                                      className="h-28 w-full rounded-xl object-cover"
-                                    />
+                                    <Camera className="w-4 h-4" />
+                                    Foto {stage.label}
                                   </button>
-                                ) : (
-                                  <div className="h-28 w-full rounded-xl bg-slate-200 animate-pulse" />
                                 )}
-                                <LihatFotoButton
-                                  onClick={() =>
-                                    openPhotoPreviewFromMap(
-                                      `takehome-${stage.key}`,
-                                      stage.label,
-                                      stage.photo_path
-                                    )
-                                  }
-                                />
-                              </>
-                            )}
-                            {isNext && (
-                              <button
-                                type="button"
-                                disabled={submitting}
-                                onClick={() =>
-                                  setCameraTarget({
-                                    assignmentId: task.assignment_id,
-                                    transactionId: takehomeTxIdOf(task),
-                                    kind: 'takehome',
-                                    stage: stage.key,
-                                    label: stage.label,
-                                    includeLocation: false,
-                                  })
-                                }
-                                className="w-full h-[38px] rounded-[12px] border-2 border-dashed border-slate-300 text-slate-600 text-[12px] font-bold flex items-center justify-center gap-1.5 disabled:opacity-60"
-                              >
-                                <Camera className="w-4 h-4" />
-                                Foto {stage.label}
-                              </button>
-                            )}
+                              </div>
+                            );
+                          })}
                           </div>
-                        );
-                      })}
+                        </details>
+                      ))}
 
                       <div className="rounded-[14px] border border-slate-200 bg-[#FAFBFC] p-3 space-y-2">
                         <div className="flex items-center justify-between gap-2">

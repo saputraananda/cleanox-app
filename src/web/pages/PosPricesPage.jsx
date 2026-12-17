@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Inbox, Plus, RefreshCw, Search, Pencil, X } from 'lucide-react';
+import { Inbox, Plus, RefreshCw, Search, Pencil, Trash2, X } from 'lucide-react';
 import api from '@shared/utils/api.js';
 import BodyPortal from '@web/components/BodyPortal.jsx';
 import TablePagination, {
@@ -144,6 +144,17 @@ export default function PosPricesPage() {
     setForm(rowToForm(row, satuans));
     setError('');
     setPanelOpen(true);
+  };
+
+  const handleDelete = async (row) => {
+    if (!window.confirm(`Hapus service "${row.name}"? Tindakan ini tidak bisa dibatalkan.`)) return;
+    setError('');
+    try {
+      await api.delete(`/pos-master/services/${row.id}`);
+      await loadData();
+    } catch (err) {
+      setError(err.response?.data?.message || 'Gagal menghapus service');
+    }
   };
 
   const buildSatuanPayload = () => {
@@ -357,15 +368,25 @@ export default function PosPricesPage() {
                           {row.status || 'Aktif'}
                         </span>
                       </td>
-                      <td className="px-3 sm:px-4 py-2.5 text-right">
-                        <button
-                          type="button"
-                          onClick={() => openEdit(row)}
-                          className="inline-flex h-9 w-9 items-center justify-center rounded-[10px] border border-indigo-200 bg-indigo-50 text-indigo-600 transition duration-150 hover:-translate-y-0.5 hover:bg-indigo-100 active:scale-[.95]"
-                          aria-label="Edit service"
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                        </button>
+                      <td className="px-3 sm:px-4 py-2.5">
+                        <div className="flex justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => openEdit(row)}
+                            className="inline-flex h-9 w-9 items-center justify-center rounded-[10px] border border-indigo-200 bg-indigo-50 text-indigo-600 transition duration-150 hover:-translate-y-0.5 hover:bg-indigo-100 active:scale-[.95]"
+                            aria-label="Edit service"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDelete(row)}
+                            className="inline-flex h-9 w-9 items-center justify-center rounded-[10px] border border-rose-200 bg-rose-50 text-rose-600 transition duration-150 hover:-translate-y-0.5 hover:bg-rose-100 active:scale-[.95]"
+                            aria-label="Hapus service"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))

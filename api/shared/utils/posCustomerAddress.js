@@ -1,4 +1,5 @@
 import cleanoxPool from '../db/cleanox.js';
+import { phoneSearchTerms } from './normalizePhoneNumber.js';
 
 export function isBlankAddress(value) {
   if (value == null) return true;
@@ -40,9 +41,9 @@ export async function resolveLegacyAddress(
   if (customerPhone) {
     clauses.push(
       `(TRIM(COALESCE(r.customer_telepon, '')) <> ''
-        AND TRIM(r.customer_telepon) COLLATE utf8mb4_unicode_ci = ? COLLATE utf8mb4_unicode_ci)`
+        AND TRIM(r.customer_telepon) COLLATE utf8mb4_unicode_ci IN (?, ?))`
     );
-    params.push(customerPhone);
+    params.push(...phoneSearchTerms(customerPhone));
   }
 
   if (customerName) {

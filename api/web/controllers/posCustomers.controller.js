@@ -11,6 +11,14 @@ import {
   listWaschenReferralBranches,
 } from '../../shared/config/waschenReferralBranches.js';
 import { getActiveCutoffPeriod, resolveCutoffPeriod } from '../../shared/utils/posCutoffPeriod.js';
+import { normalizePhoneNumber, phoneSearchTerms } from '../../shared/utils/normalizePhoneNumber.js';
+import {
+  getMemberBalances,
+  getMemberWalletBalance,
+  getMyWaschenCustomer,
+  maskPhoneNumber,
+  searchMyWaschenCustomers,
+} from '../../shared/utils/myWaschenBalance.js';
 
 export function buildCustomerAddressText({
   street_detail,
@@ -212,7 +220,7 @@ export async function normalizeCustomerPayload(body) {
     throw Object.assign(new Error('Nama customer wajib diisi'), { status: 400 });
   }
 
-  const phone = String(body.phone || '').trim() || null;
+  const phone = normalizePhoneNumber(body.phone);
   const tier =
     body.tier === undefined || body.tier === null || String(body.tier).trim() === ''
       ? null
@@ -353,8 +361,20 @@ const UNIFIED_CUSTOMER_SELECT = `
   v.pos_transaction_count,
   v.needs_ensure,
   rs.name AS referral_source_name,
-  rs.code AS referral_source_code
+  rs.code AS referral_source_code,
+  c.mywaschen_customer_id
 `;
+
+/** Saldo untuk baris terhubung; MyWaschen tidak terjangkau tidak boleh menggagalkan daftar customer. */
+async function readMyWaschenBalances(rows) {
+  const ids = rows.map((row) => Number(row.mywaschen_customer_id)).filter(Boolean);
+  try {
+    return await getMemberBalances(ids);
+  } catch (error) {
+    console.error('[posCustomers/readMyWaschenBalances]', error.message);
+    return new Map();
+  }
+}
 
 function mapUnifiedCustomerRow(row) {
   const legacyCount = Number(row.legacy_transaction_count || 0);
@@ -379,6 +399,7 @@ function mapUnifiedCustomerRow(row) {
     needs_ensure: Boolean(Number(row.needs_ensure || 0)),
     referral_source_name: row.referral_source_name || null,
     referral_source_code: row.referral_source_code || null,
+    mywaschen_linked: row.mywaschen_customer_id != null,
   };
 }
 
@@ -538,9 +559,11 @@ export const getPosCustomers = async (req, res) => {
       conditions.push(`(
         v.name LIKE ?
         OR COALESCE(v.phone, '') LIKE ?
+        OR COALESCE(v.phone, '') LIKE ?
         OR COALESCE(v.address, '') LIKE ?
       )`);
-      params.push(`%${search}%`, `%${search}%`, `%${search}%`);
+      const [phoneTerm, altPhoneTerm] = phoneSearchTerms(search);
+      params.push(`%${search}%`, `%${phoneTerm}%`, `%${altPhoneTerm}%`, `%${search}%`);
     }
 
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
@@ -571,9 +594,13 @@ export const getPosCustomers = async (req, res) => {
 
     const totalItems = Number(countRows[0]?.total || 0);
     const totalPages = Math.max(1, Math.ceil(totalItems / pageSize) || 1);
+    const myWaschenBalances = await readMyWaschenBalances(rows);
 
     return res.json({
-      customers: rows.map(mapUnifiedCustomerRow),
+      customers: rows.map((row) => ({
+        ...mapUnifiedCustomerRow(row),
+        mywaschen_balance: myWaschenBalances.get(Number(row.mywaschen_customer_id)) ?? null,
+      })),
       pagination: {
         page,
         page_size: pageSize,
@@ -664,7 +691,7 @@ export const ensureLegacyCustomer = async (req, res) => {
         [
           idKonsumen,
           name,
-          legacy.nomor_telpon || null,
+          normalizePhoneNumber(legacy.nomor_telpon),
           resolvedAddress,
           legacy.tanggal_lahir || null,
           legacy.member || null,
@@ -1089,7 +1116,7 @@ export const createPosCustomerAddress = async (req, res) => {
 
     const label = String(req.body.label || 'Rumah').trim() || 'Rumah';
     const recipient_name = req.body.recipient_name ? String(req.body.recipient_name).trim() : null;
-    const recipient_phone = req.body.recipient_phone ? String(req.body.recipient_phone).trim() : null;
+    const recipient_phone = normalizePhoneNumber(req.body.recipient_phone);
     const province_id = toNullableInt(req.body.province_id);
     const regency_id = toNullableInt(req.body.regency_id);
     const district_id = toNullableInt(req.body.district_id);
@@ -1236,7 +1263,7 @@ export const updatePosCustomerAddress = async (req, res) => {
         : current.recipient_name;
     const recipient_phone =
       req.body.recipient_phone !== undefined
-        ? (String(req.body.recipient_phone || '').trim() || null)
+        ? normalizePhoneNumber(req.body.recipient_phone)
         : current.recipient_phone;
     const province_id =
       req.body.province_id !== undefined ? toNullableInt(req.body.province_id) : current.province_id;
@@ -1493,3 +1520,120 @@ export const deletePosCustomerAddress = async (req, res) => {
   }
 };
 
+
+const MYWASCHEN_UNAVAILABLE_MESSAGE = 'Data MyWaschen tidak dapat diakses';
+
+export const searchMyWaschenCustomersHandler = async (req, res) => {
+  try {
+    const found = await searchMyWaschenCustomers(req.query?.q);
+    const linkedTo = new Map();
+    if (found.length) {
+      const [linkedRows] = await cleanoxPool.query(
+        `SELECT id, name, mywaschen_customer_id FROM mst_customers WHERE mywaschen_customer_id IN (?)`,
+        [found.map((customer) => customer.id)]
+      );
+      linkedRows.forEach((row) =>
+        linkedTo.set(Number(row.mywaschen_customer_id), { id: row.id, name: row.name })
+      );
+    }
+    return res.json({
+      customers: found.map((customer) => ({ ...customer, linked_to: linkedTo.get(customer.id) || null })),
+    });
+  } catch (error) {
+    console.error('[posCustomers/searchMyWaschenCustomers]', error.message);
+    return res.status(502).json({ message: MYWASCHEN_UNAVAILABLE_MESSAGE });
+  }
+};
+
+export const getPosCustomerMyWaschenLink = async (req, res) => {
+  const customerId = Number(req.params.id);
+  if (!customerId) {
+    return res.status(400).json({ message: 'ID customer tidak valid' });
+  }
+  try {
+    const [[link]] = await cleanoxPool.query(
+      `SELECT mywaschen_customer_id, mywaschen_linked_at FROM mst_customers WHERE id = ? LIMIT 1`,
+      [customerId]
+    );
+    if (!link) {
+      return res.status(404).json({ message: 'Customer tidak ditemukan' });
+    }
+    if (link.mywaschen_customer_id == null) {
+      return res.json({ linked: false });
+    }
+    const myWaschenCustomer = await getMyWaschenCustomer(link.mywaschen_customer_id);
+    return res.json({
+      linked: true,
+      found: Boolean(myWaschenCustomer),
+      mywaschen_customer_id: Number(link.mywaschen_customer_id),
+      linked_at: link.mywaschen_linked_at,
+      name: myWaschenCustomer?.name || null,
+      phone_masked: maskPhoneNumber(myWaschenCustomer?.phone),
+      member_balance: myWaschenCustomer ? await getMemberWalletBalance(myWaschenCustomer) : null,
+    });
+  } catch (error) {
+    console.error('[posCustomers/getPosCustomerMyWaschenLink]', error.message);
+    return res.status(502).json({ message: MYWASCHEN_UNAVAILABLE_MESSAGE });
+  }
+};
+
+export const linkPosCustomerToMyWaschen = async (req, res) => {
+  const customerId = Number(req.params.id);
+  const myWaschenCustomerId = Number(req.body?.mywaschen_customer_id);
+  if (!customerId || !myWaschenCustomerId) {
+    return res.status(400).json({ message: 'ID customer tidak valid' });
+  }
+  try {
+    const myWaschenCustomer = await getMyWaschenCustomer(myWaschenCustomerId);
+    if (!myWaschenCustomer) {
+      return res.status(404).json({ message: 'Customer MyWaschen tidak ditemukan' });
+    }
+    const [result] = await cleanoxPool.query(
+      `UPDATE mst_customers
+       SET mywaschen_customer_id = ?, mywaschen_linked_by = ?, mywaschen_linked_at = NOW()
+       WHERE id = ? AND mywaschen_customer_id IS NULL`,
+      [myWaschenCustomerId, req.user?.id || null, customerId]
+    );
+    if (result.affectedRows === 0) {
+      const [[existing]] = await cleanoxPool.query(`SELECT id FROM mst_customers WHERE id = ? LIMIT 1`, [customerId]);
+      return existing
+        ? res.status(409).json({ message: 'Customer ini sudah terhubung. Putuskan hubungan lama terlebih dahulu' })
+        : res.status(404).json({ message: 'Customer tidak ditemukan' });
+    }
+    return res.json({ message: 'Customer dihubungkan ke MyWaschen' });
+  } catch (error) {
+    if (error.code === 'ER_DUP_ENTRY') {
+      const [[owner]] = await cleanoxPool.query(
+        `SELECT name FROM mst_customers WHERE mywaschen_customer_id = ? LIMIT 1`,
+        [myWaschenCustomerId]
+      );
+      return res.status(409).json({
+        message: `Customer MyWaschen ini sudah terhubung ke ${owner?.name || 'customer lain'}`,
+      });
+    }
+    console.error('[posCustomers/linkPosCustomerToMyWaschen]', error.message);
+    return res.status(500).json({ message: 'Gagal menghubungkan customer ke MyWaschen' });
+  }
+};
+
+export const unlinkPosCustomerFromMyWaschen = async (req, res) => {
+  const customerId = Number(req.params.id);
+  if (!customerId) {
+    return res.status(400).json({ message: 'ID customer tidak valid' });
+  }
+  try {
+    const [result] = await cleanoxPool.query(
+      `UPDATE mst_customers
+       SET mywaschen_customer_id = NULL, mywaschen_linked_by = NULL, mywaschen_linked_at = NULL
+       WHERE id = ?`,
+      [customerId]
+    );
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ message: 'Customer tidak ditemukan' });
+    }
+    return res.json({ message: 'Hubungan MyWaschen diputuskan' });
+  } catch (error) {
+    console.error('[posCustomers/unlinkPosCustomerFromMyWaschen]', error.message);
+    return res.status(500).json({ message: 'Gagal memutuskan hubungan MyWaschen' });
+  }
+};

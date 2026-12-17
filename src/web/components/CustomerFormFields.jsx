@@ -292,7 +292,7 @@ export default function CustomerFormFields({
             value={form.phone}
             onChange={(e) => updateField('phone', e.target.value)}
             className={inputClass}
-            placeholder="Contoh: 628111111"
+            placeholder="Contoh: 08111111111 atau +61412345678"
           />
         </label>
         <label className="block space-y-1.5 text-[12.5px] text-slate-600">

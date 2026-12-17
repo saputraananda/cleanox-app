@@ -1,10 +1,12 @@
 import fs from 'fs';
+import { normalizePhoneNumber, phoneSearchTerms } from '../../shared/utils/normalizePhoneNumber.js';
 import path from 'path';
 import http from 'node:http';
 import https from 'node:https';
 import { fileURLToPath } from 'url';
 import multer from 'multer';
 import cleanoxPool, { aloraPool } from '../../shared/db/cleanox.js';
+import { getMemberWalletBalance, getMyWaschenCustomer } from '../../shared/utils/myWaschenBalance.js';
 import { buildCustomerOrderMessage } from '../../shared/utils/posCustomerOrderMessage.js';
 import { buildGroupOrderMessage } from '../../shared/utils/posGroupOrderMessage.js';
 import {
@@ -56,12 +58,16 @@ import {
   TAKEHOME_STAGE_ORDER,
   isValidServiceMode,
   isValidTakehomeStage,
-  mapTakehomeProgressDto,
   parseWorkersBody,
   parseWorkersJson,
   stageColumns,
   stagesFromIndex,
 } from '../../shared/utils/posTakehomeStages.js';
+import {
+  ensureTakehomeUnit,
+  loadTakehomeUnits,
+  mapTakehomeUnitsDto,
+} from '../../shared/utils/posTakehomeUnits.js';
 import {
   loadSharedPhotosGrouped,
   loadItemWorkNotesByTransactionId,
@@ -202,8 +208,8 @@ function toAdminTakehomePhotoPath(photoFile) {
   return `/pos-transactions/takehome-evidence/${path.basename(String(photoFile))}`;
 }
 
-async function saveTakehomePhotoFile(transactionId, stage, file) {
-  const fileName = `${transactionId}_${stage}_${Date.now()}.jpg`;
+async function saveTakehomePhotoFile(transactionId, stage, unit, file) {
+  const fileName = `${transactionId}_${stage}_${unit.transaction_item_id}-${unit.unit_no}_${Date.now()}.jpg`;
   const filePath = path.join(TAKEHOME_EVIDENCE_BASE, fileName);
   fs.writeFileSync(filePath, file.buffer);
   return {
@@ -212,8 +218,14 @@ async function saveTakehomePhotoFile(transactionId, stage, file) {
   };
 }
 
-function unlinkTakehomePhotoIfExists(photoFile) {
+// Hasil migrasi: beberapa unit bisa berbagi satu berkas, jadi hanya dihapus bila tidak dirujuk lagi.
+async function unlinkTakehomePhotoIfUnused(connection, stage, photoFile) {
   if (!photoFile) return;
+  const [[{ total }]] = await connection.query(
+    `SELECT COUNT(*) AS total FROM tr_takehome_progress WHERE ${stageColumns(stage).file} = ?`,
+    [photoFile]
+  );
+  if (total > 0) return;
   const fullPath = path.join(TAKEHOME_EVIDENCE_BASE, path.basename(String(photoFile)));
   if (fs.existsSync(fullPath)) {
     try {
@@ -224,23 +236,6 @@ function unlinkTakehomePhotoIfExists(photoFile) {
   }
 }
 
-async function ensureTakehomeProgressRow(connection, transactionId) {
-  const [[existing]] = await connection.query(
-    `SELECT * FROM tr_takehome_progress WHERE transaction_id = ? LIMIT 1`,
-    [transactionId]
-  );
-  if (existing) return existing;
-
-  await connection.query(
-    `INSERT INTO tr_takehome_progress (transaction_id) VALUES (?)`,
-    [transactionId]
-  );
-  const [[created]] = await connection.query(
-    `SELECT * FROM tr_takehome_progress WHERE transaction_id = ? LIMIT 1`,
-    [transactionId]
-  );
-  return created;
-}
 
 function formatMysqlDateTime(value) {
   if (!value) {
@@ -758,8 +753,10 @@ export const getPosTransactions = async (req, res) => {
         v.transaction_no LIKE ?
         OR v.customer_name LIKE ?
         OR COALESCE(v.customer_phone, '') LIKE ?
+        OR COALESCE(v.customer_phone, '') LIKE ?
       )`;
-      filterParams.push(`%${search}%`, `%${search}%`, `%${search}%`);
+      const [phoneTerm, altPhoneTerm] = phoneSearchTerms(search);
+      filterParams.push(`%${search}%`, `%${search}%`, `%${phoneTerm}%`, `%${altPhoneTerm}%`);
     }
 
     if (status) {
@@ -1082,7 +1079,7 @@ export const getPosTransactionDetail = async (req, res) => {
       photos: scheduleChangePhotosByChange.get(Number(row.id)) || [],
     }));
 
-    let takehome_progress = null;
+    let takehome_units = [];
     let legacy_evidence = { before_photos: [], after_photos: [] };
     // Compensation: promo tidak berlaku, item ditampilkan dengan harga bruto (data promo tetap utuh).
     const responseItems = isCompensationMethod(payment_method)
@@ -1091,11 +1088,7 @@ export const getPosTransactionDetail = async (req, res) => {
     let enrichedItems = responseItems;
 
     if (String(transaction.service_mode || 'home_service') === 'take_home') {
-      const [[progressRow]] = await cleanoxPool.query(
-        `SELECT * FROM tr_takehome_progress WHERE transaction_id = ? LIMIT 1`,
-        [transactionId]
-      );
-      takehome_progress = mapTakehomeProgressDto(progressRow || null, {
+      takehome_units = mapTakehomeUnitsDto(await loadTakehomeUnits(cleanoxPool, transactionId), {
         photoPathBuilder: toAdminTakehomePhotoPath,
       });
     } else {
@@ -1233,7 +1226,7 @@ export const getPosTransactionDetail = async (req, res) => {
       payments,
       payment_proofs,
       schedule_changes,
-      takehome_progress,
+      takehome_units,
       legacy_evidence,
       tracking,
       notifications,
@@ -1378,6 +1371,36 @@ export const addPosTransactionPayment = async (req, res) => {
     return res.status(500).json({ message: 'Gagal mencatat pembayaran' });
   } finally {
     connection.release();
+  }
+};
+
+/** Saldo Member MyWaschen milik customer nota ini, untuk ditampilkan saat memilih Saldo Customer. */
+export const getPosTransactionMyWaschenBalance = async (req, res) => {
+  const transactionId = Number(req.params.id);
+  if (!transactionId) {
+    return res.status(400).json({ message: 'ID transaksi tidak valid' });
+  }
+  try {
+    const [[link]] = await cleanoxPool.query(
+      `SELECT c.mywaschen_customer_id
+       FROM tr_transactions t
+       LEFT JOIN mst_customers c ON c.id = t.customer_id
+       WHERE t.id = ? LIMIT 1`,
+      [transactionId]
+    );
+    if (!link) {
+      return res.status(404).json({ message: 'Transaksi POS tidak ditemukan' });
+    }
+    const customer = link.mywaschen_customer_id
+      ? await getMyWaschenCustomer(link.mywaschen_customer_id)
+      : null;
+    if (!customer) {
+      return res.json({ linked: false });
+    }
+    return res.json({ linked: true, name: customer.name, balance: await getMemberWalletBalance(customer) });
+  } catch (error) {
+    console.error('[pos/getPosTransactionMyWaschenBalance]', error.message);
+    return res.status(502).json({ message: 'Saldo MyWaschen tidak dapat diakses' });
   }
 };
 
@@ -1963,7 +1986,7 @@ export const createPosTransaction = async (req, res) => {
 
     const customer = customerRows[0];
     const snapshotName = customer.name || customer_name;
-    const snapshotPhone = customer.phone || customer_phone || null;
+    const snapshotPhone = normalizePhoneNumber(customer.phone || customer_phone);
 
     const customerAddressId = req.body.customer_address_id ? Number(req.body.customer_address_id) : null;
     let chosenAddress = null;
@@ -2512,13 +2535,6 @@ export const createPosTransaction = async (req, res) => {
     );
 
     const transactionId = result.insertId;
-
-    if (service_mode === 'take_home') {
-      await connection.query(
-        `INSERT INTO tr_takehome_progress (transaction_id) VALUES (?)`,
-        [transactionId]
-      );
-    }
 
     for (const item of normalizedItems) {
       await connection.query(
@@ -4464,7 +4480,12 @@ export const updatePosTakehomeStage = async (req, res) => {
       return res.status(409).json({ message: 'Transaksi dibatalkan — stage tidak bisa diubah' });
     }
 
-    const progress = await ensureTakehomeProgressRow(connection, transactionId);
+    const unit = await ensureTakehomeUnit(connection, transactionId, req.body);
+    if (!unit) {
+      await connection.rollback();
+      return res.status(400).json({ message: 'Item take-home tidak valid' });
+    }
+    const progress = unit.progress;
     const cols = stageColumns(stage);
     const stageIdx = TAKEHOME_STAGE_ORDER.indexOf(stage);
     for (let i = 0; i < stageIdx; i += 1) {
@@ -4483,8 +4504,8 @@ export const updatePosTakehomeStage = async (req, res) => {
            ${cols.at} = ?,
            status = ?,
            updated_at = NOW()
-       WHERE transaction_id = ?`,
-      [JSON.stringify(workers), atValue, stage, transactionId]
+       WHERE id = ?`,
+      [JSON.stringify(workers), atValue, stage, progress.id]
     );
 
     await createPosTracking(
@@ -4492,20 +4513,15 @@ export const updatePosTakehomeStage = async (req, res) => {
       transactionId,
       'In_Progress',
       `Take Home: ${TAKEHOME_STAGE_LABELS[stage]}`,
-      `Admin memperbarui stage ${TAKEHOME_STAGE_LABELS[stage]} untuk ${tx.customer_name}`,
+      `Admin memperbarui stage ${TAKEHOME_STAGE_LABELS[stage]} (${unit.label}) untuk ${tx.customer_name}`,
       req.user?.id
     );
 
     await connection.commit();
 
-    const [[updated]] = await cleanoxPool.query(
-      `SELECT * FROM tr_takehome_progress WHERE transaction_id = ? LIMIT 1`,
-      [transactionId]
-    );
-
     return res.json({
       message: `Stage ${TAKEHOME_STAGE_LABELS[stage]} tersimpan`,
-      takehome_progress: mapTakehomeProgressDto(updated, {
+      takehome_units: mapTakehomeUnitsDto(await loadTakehomeUnits(cleanoxPool, transactionId), {
         photoPathBuilder: toAdminTakehomePhotoPath,
       }),
     });
@@ -4549,7 +4565,12 @@ export const clearPosTakehomeStage = async (req, res) => {
       return res.status(400).json({ message: 'Stage take-home hanya untuk transaksi Take Home' });
     }
 
-    const progress = await ensureTakehomeProgressRow(connection, transactionId);
+    const unit = await ensureTakehomeUnit(connection, transactionId, req.body);
+    if (!unit) {
+      await connection.rollback();
+      return res.status(400).json({ message: 'Item take-home tidak valid' });
+    }
+    const progress = unit.progress;
     const stageIdx = TAKEHOME_STAGE_ORDER.indexOf(stage);
     const toClear = stagesFromIndex(stageIdx);
 
@@ -4557,7 +4578,6 @@ export const clearPosTakehomeStage = async (req, res) => {
     const params = [];
     for (const s of toClear) {
       const cols = stageColumns(s);
-      unlinkTakehomePhotoIfExists(progress[cols.file]);
       setClauses.push(
         `${cols.by} = NULL`,
         `${cols.at} = NULL`,
@@ -4569,34 +4589,32 @@ export const clearPosTakehomeStage = async (req, res) => {
     const prevStatus = stageIdx > 0 ? TAKEHOME_STAGE_ORDER[stageIdx - 1] : null;
     setClauses.push('status = ?');
     params.push(prevStatus);
-    params.push(transactionId);
+    params.push(progress.id);
 
     await connection.query(
       `UPDATE tr_takehome_progress
        SET ${setClauses.join(', ')}
-       WHERE transaction_id = ?`,
+       WHERE id = ?`,
       params
     );
+    for (const s of toClear) {
+      await unlinkTakehomePhotoIfUnused(connection, s, progress[stageColumns(s).file]);
+    }
 
     await createPosTracking(
       connection,
       transactionId,
       'In_Progress',
       `Take Home clear: ${TAKEHOME_STAGE_LABELS[stage]}`,
-      `Admin menghapus progres dari ${TAKEHOME_STAGE_LABELS[stage]} untuk ${tx.customer_name}`,
+      `Admin menghapus progres dari ${TAKEHOME_STAGE_LABELS[stage]} (${unit.label}) untuk ${tx.customer_name}`,
       req.user?.id
     );
 
     await connection.commit();
 
-    const [[updated]] = await cleanoxPool.query(
-      `SELECT * FROM tr_takehome_progress WHERE transaction_id = ? LIMIT 1`,
-      [transactionId]
-    );
-
     return res.json({
       message: `Stage ${TAKEHOME_STAGE_LABELS[stage]} dan setelahnya dibersihkan`,
-      takehome_progress: mapTakehomeProgressDto(updated, {
+      takehome_units: mapTakehomeUnitsDto(await loadTakehomeUnits(cleanoxPool, transactionId), {
         photoPathBuilder: toAdminTakehomePhotoPath,
       }),
     });
@@ -4647,7 +4665,12 @@ export const uploadPosTakehomeStageEvidence = async (req, res) => {
       return res.status(409).json({ message: 'Transaksi dibatalkan — upload evidence ditolak' });
     }
 
-    const progress = await ensureTakehomeProgressRow(connection, transactionId);
+    const unit = await ensureTakehomeUnit(connection, transactionId, req.body);
+    if (!unit) {
+      await connection.rollback();
+      return res.status(400).json({ message: 'Item take-home tidak valid' });
+    }
+    const progress = unit.progress;
     const cols = stageColumns(stage);
     const stageIdx = TAKEHOME_STAGE_ORDER.indexOf(stage);
     for (let i = 0; i < stageIdx; i += 1) {
@@ -4660,8 +4683,7 @@ export const uploadPosTakehomeStageEvidence = async (req, res) => {
       }
     }
 
-    unlinkTakehomePhotoIfExists(progress[cols.file]);
-    const saved = await saveTakehomePhotoFile(transactionId, stage, req.file);
+    const saved = await saveTakehomePhotoFile(transactionId, stage, unit, req.file);
 
     const incomingWorkers = parseWorkersBody(req.body?.workers, null);
     const existingWorkers = parseWorkersJson(progress[cols.by]);
@@ -4687,20 +4709,16 @@ export const uploadPosTakehomeStageEvidence = async (req, res) => {
            ${cols.at} = ?,
            status = ?,
            updated_at = NOW()
-       WHERE transaction_id = ?`,
-      [saved.file, saved.path, JSON.stringify(workers), atValue, stage, transactionId]
+       WHERE id = ?`,
+      [saved.file, saved.path, JSON.stringify(workers), atValue, stage, progress.id]
     );
+    await unlinkTakehomePhotoIfUnused(connection, stage, progress[cols.file]);
 
     await connection.commit();
 
-    const [[updated]] = await cleanoxPool.query(
-      `SELECT * FROM tr_takehome_progress WHERE transaction_id = ? LIMIT 1`,
-      [transactionId]
-    );
-
     return res.json({
       message: `Evidence ${TAKEHOME_STAGE_LABELS[stage]} tersimpan`,
-      takehome_progress: mapTakehomeProgressDto(updated, {
+      takehome_units: mapTakehomeUnitsDto(await loadTakehomeUnits(cleanoxPool, transactionId), {
         photoPathBuilder: toAdminTakehomePhotoPath,
       }),
     });

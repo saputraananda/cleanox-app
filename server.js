@@ -29,6 +29,8 @@ import mobileOffDayRoutes from './api/mobile/routes/mobileOffDay.routes.js';
 import mobileKasbonRoutes from './api/mobile/routes/mobileKasbon.routes.js';
 import mobileOvertimeRoutes from './api/mobile/routes/mobileOvertime.routes.js';
 import mobilePayslipRoutes from './api/mobile/routes/mobilePayslip.routes.js';
+import academyRoutes from './api/mobile/academy/academy.routes.js';
+import { CLEANOX_OJT_UPLOAD_DIR } from './api/mobile/academy/utils/academyUpload.js';
 import internalPayslipRoutes from './api/internal/routes/internalPayslip.routes.js';
 import { getAppBuildId } from './api/shared/utils/appBuildVersion.js';
 
@@ -86,6 +88,8 @@ app.use('/api/mobile-off-day', mobileOffDayRoutes);
 app.use('/api/mobile-kasbon', mobileKasbonRoutes);
 app.use('/api/mobile-overtime', mobileOvertimeRoutes);
 app.use('/api/mobile-payslip', mobilePayslipRoutes);
+app.use('/api/academy', academyRoutes);
+app.use('/cleanox-uploads/academy/ojt', express.static(CLEANOX_OJT_UPLOAD_DIR));
 app.use('/api/internal/payslips', internalPayslipRoutes);
 
 /* ── Avatar Image Proxy (Bypasses CORS for PDF & Client Images) ── */

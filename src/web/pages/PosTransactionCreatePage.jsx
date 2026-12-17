@@ -27,6 +27,8 @@ import CustomerFormFields, {
 } from '@web/components/CustomerFormFields.jsx';
 import CustomerAddressModal from '@web/components/CustomerAddressModal.jsx';
 import BodyPortal from '@web/components/BodyPortal.jsx';
+import CustomerMyWaschenBalance from '@web/components/CustomerMyWaschenBalance.jsx';
+import { usePhoneNumberConfirm } from '@web/components/PhoneNumberConfirm.jsx';
 import TablePagination, { PAGE_SIZE_OPTIONS } from '@web/components/TablePagination.jsx';
 import { buildCustomerOrderMessage } from '@web/utils/posCustomerOrderMessage.js';
 import { buildGroupOrderMessage } from '@web/utils/posGroupOrderMessage.js';
@@ -158,6 +160,7 @@ function LockedStep({ icon: Icon, title, hint }) {
 
 export default function PosTransactionCreatePage() {
   const navigate = useNavigate();
+  const { confirmPhoneNumber, phoneConfirmDialog } = usePhoneNumberConfirm();
   const [services, setServices] = useState([]);
   const [serviceCategoriesMaster, setServiceCategoriesMaster] = useState([]);
   const [workers, setWorkers] = useState([]);
@@ -1221,10 +1224,12 @@ export default function PosTransactionCreatePage() {
 
   const handleCreateCustomer = async (e) => {
     e.preventDefault();
+    const phone = await confirmPhoneNumber(newCustomerForm.phone);
+    if (phone === null) return;
     setCreatingCustomer(true);
     setError('');
     try {
-      const { data } = await api.post('/pos-customers', formToPayload(newCustomerForm));
+      const { data } = await api.post('/pos-customers', formToPayload({ ...newCustomerForm, phone }));
       setSelectedCustomer(data.customer);
       closeCreateCustomerModal();
       await loadCustomers({
@@ -1431,6 +1436,7 @@ export default function PosTransactionCreatePage() {
                   <p className="mt-1 text-[11.5px] text-emerald-700">
                     {selectedCustomer.phone || 'Tanpa telepon'}
                   </p>
+                  <CustomerMyWaschenBalance customerId={selectedCustomer.id} />
                 </div>
               </div>
               <button
@@ -3059,6 +3065,8 @@ export default function PosTransactionCreatePage() {
           }}
         />
       )}
+
+      {phoneConfirmDialog}
     </div>
   );
 }

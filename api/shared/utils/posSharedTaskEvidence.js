@@ -1,3 +1,4 @@
+import { ADMIN_ARRIVAL_LOCATION, hasArrivalProof } from './posArrivalProof.js';
 function parseSurveyAnswers(value) {
   if (!value) return null;
   if (typeof value === 'object') return value;
@@ -231,7 +232,7 @@ function emptyArrival() {
 }
 
 function mapArrivalFromAssignmentRow(row) {
-  if (!row?.arrival_photo_path || row.arrival_latitude == null || row.arrival_longitude == null) {
+  if (!hasArrivalProof(row)) {
     return emptyArrival();
   }
   return {
@@ -255,11 +256,11 @@ export async function loadSharedArrival(connection, transactionId) {
      FROM tr_worker_assignments
      WHERE transaction_id = ?
        AND arrival_photo_path IS NOT NULL
-       AND arrival_latitude IS NOT NULL
-       AND arrival_longitude IS NOT NULL
+       AND ((arrival_latitude IS NOT NULL AND arrival_longitude IS NOT NULL)
+            OR arrival_location_name = ?)
      ORDER BY arrival_at ASC, id ASC
      LIMIT 1`,
-    [transactionId]
+    [transactionId, ADMIN_ARRIVAL_LOCATION]
   );
   if (!rows.length) return emptyArrival();
   return mapArrivalFromAssignmentRow(rows[0]);
@@ -324,11 +325,7 @@ export async function loadSharedEvidenceByTransactionIds(connection, transaction
       }
     }
 
-    if (
-      row.arrival_photo_path &&
-      row.arrival_latitude != null &&
-      row.arrival_longitude != null
-    ) {
+    if (hasArrivalProof(row)) {
       const prev = arrivalCandidates.get(txId);
       const prevAt = prev?.arrival_at ? new Date(prev.arrival_at).getTime() : Number.POSITIVE_INFINITY;
       const nextAt = row.arrival_at ? new Date(row.arrival_at).getTime() : Number.POSITIVE_INFINITY;

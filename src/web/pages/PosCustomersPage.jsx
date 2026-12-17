@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Inbox, Plus, RefreshCw, Search, Pencil, X, Save, MapPin, Receipt } from 'lucide-react';
+import { Inbox, Link2, Plus, RefreshCw, Search, Pencil, X, Save, MapPin, Receipt } from 'lucide-react';
 import api from '@shared/utils/api.js';
 import CustomerFormFields, {
   customerToForm,
@@ -7,11 +7,14 @@ import CustomerFormFields, {
   formToPayload,
 } from '@web/components/CustomerFormFields.jsx';
 import BodyPortal from '@web/components/BodyPortal.jsx';
+import { formatCurrency } from '@web/utils/posFormat.js';
+import { usePhoneNumberConfirm } from '@web/components/PhoneNumberConfirm.jsx';
 import TablePagination, {
   PAGE_SIZE_OPTIONS,
 } from '@web/components/TablePagination.jsx';
 import CustomerAddressListModal from '@web/components/CustomerAddressListModal.jsx';
 import CustomerTransactionsModal from '@web/components/CustomerTransactionsModal.jsx';
+import CustomerMyWaschenModal from '@web/components/CustomerMyWaschenModal.jsx';
 
 export default function PosCustomersPage() {
   const [customers, setCustomers] = useState([]);
@@ -25,7 +28,9 @@ export default function PosCustomersPage() {
   const [editingId, setEditingId] = useState(null);
   const [addressListCustomer, setAddressListCustomer] = useState(null);
   const [transactionsCustomer, setTransactionsCustomer] = useState(null);
+  const [myWaschenCustomer, setMyWaschenCustomer] = useState(null);
   const [form, setForm] = useState(emptyCustomerForm);
+  const { confirmPhoneNumber, phoneConfirmDialog } = usePhoneNumberConfirm();
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const [pagination, setPagination] = useState({
@@ -107,10 +112,12 @@ export default function PosCustomersPage() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    const phone = await confirmPhoneNumber(form.phone);
+    if (phone === null) return;
     setSaving(true);
     setError('');
     try {
-      const payload = formToPayload(form);
+      const payload = formToPayload({ ...form, phone });
       if (editingId) {
         await api.put(`/pos-customers/${editingId}`, payload);
       } else {
@@ -259,7 +266,15 @@ export default function PosCustomersPage() {
                       key={row.id || row.legacy_id_konsumen}
                       className="border-b border-gray-50 hover:bg-slate-50/40 transition-colors even:bg-slate-50/20"
                     >
-                      <td className="px-3 sm:px-4 py-2.5 font-medium text-gray-900">{row.name}</td>
+                      <td className="px-3 sm:px-4 py-2.5 font-medium text-gray-900">
+                        {row.name}
+                        {row.mywaschen_linked && (
+                          <span className="ml-2 inline-flex rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[9px] font-bold text-emerald-700">
+                            MyWaschen
+                            {row.mywaschen_balance != null && ` · ${formatCurrency(row.mywaschen_balance)}`}
+                          </span>
+                        )}
+                      </td>
                       <td className="px-3 sm:px-4 py-2.5 text-sm text-gray-700 whitespace-nowrap">{row.phone || '—'}</td>
                       <td className="px-3 sm:px-4 py-2.5 text-sm text-gray-700 max-w-sm truncate">
                         {row.address || '—'}
@@ -302,6 +317,15 @@ export default function PosCustomersPage() {
                               aria-label="Buku Alamat Customer"
                             >
                               <MapPin className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setMyWaschenCustomer(row)}
+                              className="inline-flex h-9 w-9 items-center justify-center rounded-[10px] border border-emerald-200 bg-emerald-50 text-emerald-600 transition duration-150 hover:-translate-y-0.5 hover:bg-emerald-100 active:scale-[.95]"
+                              title="Saldo MyWaschen"
+                              aria-label="Saldo MyWaschen"
+                            >
+                              <Link2 className="w-3.5 h-3.5" />
                             </button>
                             <button
                               type="button"
@@ -406,6 +430,17 @@ export default function PosCustomersPage() {
           customer={transactionsCustomer}
         />
       )}
+
+      {myWaschenCustomer && (
+        <CustomerMyWaschenModal
+          isOpen={Boolean(myWaschenCustomer)}
+          onClose={() => setMyWaschenCustomer(null)}
+          customer={myWaschenCustomer}
+          onUpdated={() => loadData({ term: search, page: currentPage, size: pageSize })}
+        />
+      )}
+
+      {phoneConfirmDialog}
     </div>
   );
 }

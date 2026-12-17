@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Building2, ChevronDown, Home, MapPin, Plus, Save, Sparkles, X } from 'lucide-react';
 import api from '@shared/utils/api.js';
 import BodyPortal from '@web/components/BodyPortal.jsx';
+import { usePhoneNumberConfirm } from '@web/components/PhoneNumberConfirm.jsx';
 
 const inputClass =
   'w-full rounded-[12px] border border-slate-200 bg-slate-50 px-3 py-2.5 text-[13px] text-slate-800 transition duration-150 focus:bg-white focus:border-blue-400 focus:outline-none focus:shadow-[0_0_0_3px_rgba(59,130,246,.12)]';
@@ -25,6 +26,7 @@ export default function CustomerAddressModal({
   const [customLabel, setCustomLabel] = useState('');
   const [recipientName, setRecipientName] = useState('');
   const [recipientPhone, setRecipientPhone] = useState('');
+  const { confirmPhoneNumber, phoneConfirmDialog } = usePhoneNumberConfirm();
 
   const [provinces, setProvinces] = useState([]);
   const [regencies, setRegencies] = useState([]);
@@ -172,13 +174,16 @@ export default function CustomerAddressModal({
       return;
     }
 
+    const confirmedPhone = await confirmPhoneNumber(recipientPhone.trim());
+    if (confirmedPhone === null) return;
+
     setLoading(true);
     setError('');
 
     const payload = {
       label: effectiveLabel,
       recipient_name: recipientName.trim() || null,
-      recipient_phone: recipientPhone.trim() || null,
+      recipient_phone: confirmedPhone || null,
       province_id: provinceId ? Number(provinceId) : null,
       regency_id: regencyId ? Number(regencyId) : null,
       district_id: districtId ? Number(districtId) : null,
@@ -489,6 +494,7 @@ export default function CustomerAddressModal({
           </form>
         </div>
       </div>
+      {phoneConfirmDialog}
     </BodyPortal>
   );
 }

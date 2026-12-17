@@ -1,6 +1,7 @@
 import { activateCustomerBundleOnPaid } from './posBundle.js';
 import { isCollaborationMethod, isCompensationMethod } from './posCollaborationPayment.js';
 import { findComplaintForCompensation } from './posComplaints.js';
+import { debitMemberBalance, refundMemberBalance } from './myWaschenBalance.js';
 import {
   PAYMENT_KIND_DP,
   PAYMENT_KIND_SETTLEMENT,
@@ -34,7 +35,7 @@ export async function loadPaymentMethod(connection, methodId) {
   const id = Number(methodId);
   if (!id) return null;
   const [[row]] = await connection.query(
-    `SELECT id, \`group\` AS method_group, code, name, label, is_active
+    `SELECT id, \`group\` AS method_group, code, name, label, is_active, requires_member_balance
      FROM mst_payment_method
      WHERE id = ?
      LIMIT 1`,
@@ -45,7 +46,7 @@ export async function loadPaymentMethod(connection, methodId) {
 
 async function lockTransaction(connection, transactionId) {
   const [[transaction]] = await connection.query(
-    `SELECT id, status, entry_kind, customer_bundle_id
+    `SELECT id, status, entry_kind, customer_bundle_id, customer_id, transaction_no
      FROM tr_transactions
      WHERE id = ?
      LIMIT 1
@@ -74,13 +75,23 @@ async function loadActivePayments(connection, transactionId) {
 
 export async function insertPaymentRow(
   connection,
-  { transactionId, kind, methodId, amount, paidDate, actorId = null }
+  { transactionId, kind, methodId, amount, paidDate, actorId = null, memberDebit = null }
 ) {
   const [result] = await connection.query(
     `INSERT INTO tr_transaction_payments
-      (transaction_id, payment_kind, payment_method_id, amount, paid_date, created_by)
-     VALUES (?, ?, ?, ?, ?, ?)`,
-    [transactionId, kind, methodId, toMoney(amount), paidDate, actorId]
+      (transaction_id, payment_kind, payment_method_id, amount, paid_date, created_by,
+       mywaschen_customer_id, mywaschen_debit_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      transactionId,
+      kind,
+      methodId,
+      toMoney(amount),
+      paidDate,
+      actorId,
+      memberDebit?.customerId ?? null,
+      memberDebit?.debitId ?? null,
+    ]
   );
   return result.insertId;
 }
@@ -107,6 +118,34 @@ async function requireComplaint(complaintId) {
   }
   assertRule(complaint, 'Komplain tidak ditemukan atau sudah diarsipkan');
   return complaint;
+}
+
+/** Potong saldo Member MyWaschen milik customer yang terhubung ke nota ini. */
+async function debitMyWaschenForPayment(connection, { transaction, amount, actorId }) {
+  const [[customer]] = await connection.query(
+    `SELECT mywaschen_customer_id FROM mst_customers WHERE id = ? LIMIT 1`,
+    [transaction.customer_id]
+  );
+  assertRule(
+    customer?.mywaschen_customer_id,
+    'Hubungkan customer ke MyWaschen di halaman Customer terlebih dahulu',
+    409
+  );
+  const customerId = Number(customer.mywaschen_customer_id);
+  const transactionNo = transaction.transaction_no;
+  let debit;
+  try {
+    debit = await debitMemberBalance({ customerId, amount, transactionNo, actorId });
+  } catch (error) {
+    console.error('[posPayments/debitMyWaschen]', error.message);
+    throw new PosPaymentError('Saldo MyWaschen tidak dapat diakses', 502);
+  }
+  assertRule(
+    debit.debitId,
+    `Saldo MyWaschen tidak cukup (tersedia Rp ${debit.available.toLocaleString('id-ID')})`,
+    409
+  );
+  return { customerId, debitId: debit.debitId, amount, transactionNo };
 }
 
 /**
@@ -223,7 +262,8 @@ export async function addPosPayment(
     assertRule(paymentAmount > 0, 'Tidak ada sisa tagihan untuk dilunasi', 409);
   }
 
-  if (!isCollaboration) {
+  const isMemberBalance = Number(method.requires_member_balance) === 1;
+  if (!isCollaboration && !isMemberBalance) {
     const [[draftProofs]] = await connection.query(
       `SELECT COUNT(*) AS total FROM tr_transaction_payment_proofs
        WHERE transaction_id = ? AND payment_id IS NULL`,
@@ -235,29 +275,39 @@ export async function addPosPayment(
     );
   }
 
-  const paymentId = await insertPaymentRow(connection, {
-    transactionId,
-    kind,
-    methodId: method.id,
-    amount: paymentAmount,
-    paidDate: resolvedPaidDate,
-    actorId,
-  });
-  await connection.query(
-    `UPDATE tr_transaction_payment_proofs
-     SET payment_id = ?
-     WHERE transaction_id = ? AND payment_id IS NULL`,
-    [paymentId, transactionId]
-  );
+  const memberDebit = isMemberBalance
+    ? await debitMyWaschenForPayment(connection, { transaction, amount: paymentAmount, actorId })
+    : null;
+  try {
+    const paymentId = await insertPaymentRow(connection, {
+      transactionId,
+      kind,
+      methodId: method.id,
+      amount: paymentAmount,
+      paidDate: resolvedPaidDate,
+      actorId,
+      memberDebit,
+    });
+    await connection.query(
+      `UPDATE tr_transaction_payment_proofs
+       SET payment_id = ?
+       WHERE transaction_id = ? AND payment_id IS NULL`,
+      [paymentId, transactionId]
+    );
 
-  const summary = await syncPosPaymentSummary(connection, transactionId);
+    const summary = await syncPosPaymentSummary(connection, transactionId);
 
-  if (isBundlePurchase && summary.paymentStatus === 'lunas' && transaction.customer_bundle_id) {
-    await activateCustomerBundleOnPaid(connection, transaction.customer_bundle_id);
+    if (isBundlePurchase && summary.paymentStatus === 'lunas' && transaction.customer_bundle_id) {
+      await activateCustomerBundleOnPaid(connection, transaction.customer_bundle_id);
+    }
+    await syncTransactionStatusFromAssignments(connection, transactionId);
+
+    return { paymentId, ...summary };
+  } catch (error) {
+    // Saldo sudah terpotong di database lain: kembalikan bila pencatatan di Cleanox gagal.
+    if (memberDebit) await refundMemberBalance(memberDebit);
+    throw error;
   }
-  await syncTransactionStatusFromAssignments(connection, transactionId);
-
-  return { paymentId, ...summary };
 }
 
 /**
@@ -274,7 +324,8 @@ export async function voidPosPayment(connection, { transactionId, paymentId, rea
 
   const transaction = await lockTransaction(connection, transactionId);
   const [[payment]] = await connection.query(
-    `SELECT p.id, p.voided_at, pm.\`group\` AS method_group
+    `SELECT p.id, p.voided_at, p.amount, p.mywaschen_customer_id, p.mywaschen_debit_id,
+            pm.\`group\` AS method_group
      FROM tr_transaction_payments p
      INNER JOIN mst_payment_method pm ON pm.id = p.payment_method_id
      WHERE p.id = ? AND p.transaction_id = ?
@@ -340,6 +391,17 @@ export async function voidPosPayment(connection, { transactionId, paymentId, rea
     );
   }
   await syncTransactionStatusFromAssignments(connection, transactionId);
+
+  // Paling akhir, setelah semua perubahan Cleanox berhasil. Gagal mengembalikan saldo
+  // menggagalkan pembatalan (pemanggil me-rollback).
+  if (payment.mywaschen_debit_id) {
+    await refundMemberBalance({
+      customerId: Number(payment.mywaschen_customer_id),
+      amount: Number(payment.amount),
+      debitId: Number(payment.mywaschen_debit_id),
+      transactionNo: transaction.transaction_no,
+    });
+  }
 
   return summary;
 }
