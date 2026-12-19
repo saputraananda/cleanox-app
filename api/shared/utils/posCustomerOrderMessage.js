@@ -11,6 +11,11 @@ export function formatIdr(amount) {
   })}`;
 }
 
+// Format uang pesan Take Home: "Rp23.000" (tanpa spasi).
+export function formatCompactIdr(amount) {
+  return `Rp${toNumber(amount).toLocaleString('id-ID', { maximumFractionDigits: 0 })}`;
+}
+
 export function formatPhoneDisplay(phone) {
   if (!phone) return '-';
   let digits = String(phone).replace(/\D/g, '');
@@ -82,6 +87,20 @@ export function formatServiceDateParts(serviceDate) {
     .replace(':', '.');
 
   return { dateLine, timeLine };
+}
+
+// "16/12/2026" (zona Jakarta), opsional ditambah beberapa hari; tidak terbaca -> "-".
+export function formatNumericServiceDate(serviceDate, addedDays = 0) {
+  const date = parseServiceDate(serviceDate);
+  if (!date) return '-';
+  const target = new Date(date);
+  target.setDate(target.getDate() + Number(addedDays || 0));
+  return target.toLocaleDateString('id-ID', {
+    timeZone: 'Asia/Jakarta',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  });
 }
 
 export function formatAddressLines(address) {
@@ -238,10 +257,11 @@ export function formatDimensionDecimal(val) {
   return n.toLocaleString('id-ID', { maximumFractionDigits: 2, minimumFractionDigits: 0 });
 }
 
-export function formatTakeHomeCustomerItemLine(item, index) {
+export function formatTakeHomeCustomerItemLine(item) {
   const serviceName = item?.service_name || '-';
   const finalPrice = toNumber(item?.final_price_per_unit ?? item?.base_price ?? 0);
   const lineTotal = toNumber(item?.line_total ?? 0);
+  const priceAndTotal = `${formatCompactIdr(finalPrice)} = ${formatCompactIdr(lineTotal)}`;
   const { length, width } = parseItemMeterDimensions(item);
   const meterVal =
     item?.meter != null && Number(item.meter) > 0
@@ -254,15 +274,15 @@ export function formatTakeHomeCustomerItemLine(item, index) {
     const pStr = formatDimensionDecimal(length);
     const lStr = formatDimensionDecimal(width);
     const luasStr = formatDimensionDecimal(meterVal);
-    return `${index + 1}. ${serviceName} — P ${pStr} m × L ${lStr} m = ${luasStr} m² × ${formatIdr(finalPrice)} = ${formatIdr(lineTotal)}`;
+    return `✦${serviceName}\nP ${pStr} m × L ${lStr} m = ${luasStr} m² × ${priceAndTotal}`;
   } else if (meterVal) {
     const luasStr = formatDimensionDecimal(meterVal);
-    return `${index + 1}. ${serviceName} — ${luasStr} m² × ${formatIdr(finalPrice)} = ${formatIdr(lineTotal)}`;
+    return `✦${serviceName}\n${luasStr} m² × ${priceAndTotal}`;
   }
 
   const qty = Math.max(1, toNumber(item?.qty || 1));
   const unit = item?.satuan_name || item?.unit_label || 'pcs';
-  return `${index + 1}. ${serviceName} — ${qty} ${unit} × ${formatIdr(finalPrice)} = ${formatIdr(lineTotal)}`;
+  return `✦${serviceName}\n${qty} ${unit} × ${priceAndTotal}`;
 }
 
 export function buildCustomerOrderMessage({
@@ -282,10 +302,11 @@ export function buildCustomerOrderMessage({
   pricingFinalized = false,
 }) {
   if (serviceMode === 'take_home') {
-    const { dateLine } = formatServiceDateParts(serviceDate);
     const maxDays = getMaxTakeHomeDays(items);
-    const estDateLine = formatCompletionDate(serviceDate, maxDays);
-    const itemLines = (items || []).map((it, idx) => formatTakeHomeCustomerItemLine(it, idx));
+    const receivedDate = formatNumericServiceDate(serviceDate);
+    const finishedDate = maxDays > 0 ? formatNumericServiceDate(serviceDate, maxDays) : '-';
+    const itemBlocks = (items || []).map((it) => formatTakeHomeCustomerItemLine(it));
+    const separator = '━'.repeat(16);
     const subtotal =
       subtotalAmount != null
         ? toNumber(subtotalAmount)
@@ -297,33 +318,35 @@ export function buildCustomerOrderMessage({
     const statusText = isPaid ? 'LUNAS' : 'BELUM LUNAS';
 
     return [
-      `Halo Kak ${customerName || '-'} 👋`,
-      'Terima kasih sudah menggunakan layanan Cleanox 💙',
+      'CLEANOX INDONESIA',
+      'Total Care For Happy Life',
       '',
-      'Berikut nota pesanan Kakak:',
+      `Nota: ${transactionNo || '-'}`,
       '',
-      `🧾 No. Transaksi: ${transactionNo || '-'}`,
-      '📦 Layanan: Take Home (Pickup & Antar)',
-      `📅 Tanggal Pickup: ${dateLine}`,
-      `✅ Estimasi Selesai: ${estDateLine}`,
-      `📍 Alamat Pickup & Antar: ${customerAddress || '-'}`,
+      `Pelanggan: ${customerName || '-'}`,
+      `Alamat: ${customerAddress || '-'}`,
+      'Layanan: Take Home (Pickup & Antar)',
       '',
-      'Rincian Item:',
-      ...(itemLines.length ? itemLines : ['-']),
+      `Terima: ${receivedDate}`,
+      `Selesai: ${finishedDate}`,
       '',
-      `Subtotal: ${formatIdr(subtotal)}`,
-      `Diskon: ${formatIdr(diskon)}`,
-      `Biaya Antar-Jemput: ${formatIdr(transport)}`,
-      `TOTAL: ${formatIdr(total)}`,
+      separator,
+      '',
+      'DETAIL PESANAN',
+      '',
+      ...(itemBlocks.length ? itemBlocks.flatMap((block) => [block, '']) : ['-', '']),
+      separator,
+      '',
+      `Subtotal: ${formatCompactIdr(subtotal)}`,
+      `Diskon: ${formatCompactIdr(diskon)}`,
+      `Biaya Antar-Jemput: ${formatCompactIdr(transport)}`,
+      '',
+      `TOTAL: ${formatCompactIdr(total)}`,
       `Status: ${statusText}`,
       '',
-      '📌 Catatan:',
-      '* Barang akan diantar kembali setelah semua item selesai. Admin akan menghubungi Kakak untuk konfirmasi jadwal antar.',
-      '* Estimasi dapat bertambah jika cuaca ekstrem / hujan terus-menerus.',
-      '',
-      '------------------------------------------------',
-      'Cleanox Indonesia',
-      'Total Care For Happy Life',
+      'CATATAN',
+      '* Barang akan diantarkan kembali setelah seluruh item selesai diproses. Admin akan menghubungi Kakak untuk konfirmasi jadwal pengantaran.',
+      '* Estimasi penyelesaian dapat berubah apabila terjadi cuaca ekstrem atau hujan berkepanjangan.',
     ].join('\n');
   }
 
