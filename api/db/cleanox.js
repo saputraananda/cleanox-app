@@ -27,6 +27,18 @@ export const cleanoxPosPool = mysql.createPool({
   ssl: { rejectUnauthorized: false },
 });
 
+// Sesi WIB: NOW() yang ditulis ke kolom DATETIME berisi jam WIB, bukan jam server (UTC+8).
+// Hanya untuk pool cleanox_pos; cleanoxPool (cleanox_prod) sengaja tidak diubah.
+const WIB_UTC_OFFSET = '+07:00';
+
+function registerWibSession(pool) {
+  pool.on('connection', (connection) => {
+    connection.query(`SET time_zone = '${WIB_UTC_OFFSET}'`);
+  });
+}
+
+registerWibSession(cleanoxPosPool);
+
 export const aloraPool = mysql.createPool({
   host: process.env.DB_HOST,
   port: Number(process.env.DB_PORT) || 3306,
