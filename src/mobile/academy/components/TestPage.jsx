@@ -13,7 +13,7 @@ const hintFor = (q) => {
 };
 const optionCls = (selected) =>
   `flex items-center gap-3 rounded-xl border px-3 py-2.5 text-[12.5px] font-semibold cursor-pointer ${
-    selected ? 'border-[#5f1340] bg-[#5f1340]/5 text-[#5f1340]' : 'border-slate-200 text-slate-700'
+    selected ? 'border-[#20492C] bg-[#EEF8E3] text-[#20492C]' : 'border-slate-200 text-slate-700'
   }`;
 
 // Jawaban per soal: { option_ids: [], answer_text: '' }. Soal dianggap terjawab kalau ada pilihan atau teks.
@@ -81,13 +81,13 @@ export default function TestPage() {
           ) : (
             <>
               <p className="text-[12px] text-slate-500 font-semibold">Nilai kamu</p>
-              <p className="text-[40px] font-black text-[#5f1340] leading-none my-2">{result.score}</p>
+              <p className="text-[40px] font-black text-[#20492C] leading-none my-2">{result.score}</p>
             </>
           )}
           <button
             type="button"
             onClick={() => navigate(`/mobile-worker/academy/${id}`)}
-            className="w-full rounded-2xl bg-gradient-to-r from-[#5f1340] to-[#8a245c] py-3 text-[13px] font-black text-white mt-3"
+            className="w-full rounded-2xl bg-gradient-to-r from-[#20492C] to-[#295733] py-3 text-[13px] font-black text-white mt-3"
           >
             Lanjut
           </button>
@@ -115,7 +115,7 @@ export default function TestPage() {
                 value={answers[q.id]?.answer_text ?? ''}
                 onChange={(e) => setAnswer(q.id, { answer_text: e.target.value })}
                 aria-label={`Jawaban soal ${index + 1}`}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[12.5px] text-slate-800 outline-none focus:border-[#5f1340]"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[12.5px] text-slate-800 outline-none focus:border-[#20492C]"
               />
             ) : (
               <div className={`space-y-2 ${hintFor(q) ? '' : 'mt-3'}`}>
@@ -128,7 +128,7 @@ export default function TestPage() {
                         name={`q-${q.id}`}
                         checked={selected}
                         onChange={() => toggleOption(q, o.id)}
-                        className="accent-[#5f1340] w-4 h-4 shrink-0"
+                        className="accent-[#20492C] w-4 h-4 shrink-0"
                       />
                       {o.option_text}
                     </label>
@@ -145,7 +145,7 @@ export default function TestPage() {
           type="button"
           onClick={submit}
           disabled={submitting}
-          className="w-full rounded-2xl bg-gradient-to-r from-[#5f1340] to-[#8a245c] py-3.5 text-[13px] font-black text-white shadow-lg disabled:opacity-60"
+          className="w-full rounded-2xl bg-gradient-to-r from-[#20492C] to-[#295733] py-3.5 text-[13px] font-black text-white shadow-lg disabled:opacity-60"
         >
           {submitting ? 'Mengirim...' : `Kirim Jawaban${unanswered ? ` (${unanswered} belum dijawab)` : ''}`}
         </button>

@@ -90,7 +90,7 @@ define(['./workbox-7e5eb42b'], (function (workbox) { 'use strict';
     "revision": "1680140e482a035f2843838ddc5b5dfc"
   }, {
     "url": "index.html",
-    "revision": "3ee3ad6028d6daac78b8f9bdc335f6eb"
+    "revision": "e3081729ef89dd88d850d1ddab1807c7"
   }, {
     "url": "cleanox.png",
     "revision": "08f731ee9eb2f1d25464091426a14645"
@@ -101,13 +101,13 @@ define(['./workbox-7e5eb42b'], (function (workbox) { 'use strict';
     "url": "assets/purify.es-DP5U8-sc.js",
     "revision": null
   }, {
-    "url": "assets/index.es-BCgZE9tH.js",
+    "url": "assets/index.es-DWZ1WAE-.js",
     "revision": null
   }, {
-    "url": "assets/index-CiDIA1mr.css",
+    "url": "assets/index-Dm49CTiL.js",
     "revision": null
   }, {
-    "url": "assets/index-C18i7dgo.js",
+    "url": "assets/index-C0mgsTff.css",
     "revision": null
   }, {
     "url": "assets/html2canvas.esm-ezMWrafe.js",

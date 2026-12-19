@@ -98,7 +98,7 @@ function PembimbingPanel() {
                 <p className="text-[11.5px] text-slate-500 mt-1">
                   {r.training_name} · {fmtDate(r.start_date)} sampai {fmtDate(r.end_date)}
                 </p>
-                <p className="text-[11.5px] font-bold text-[#5f1340] mt-1">
+                <p className="text-[11.5px] font-bold text-[#20492C] mt-1">
                   {r.scored_count} dari {r.total_count} penilaian
                 </p>
                 <div className="mt-2">
@@ -129,7 +129,7 @@ function MyOjtCard({ ojt }) {
       </div>
       {ojt.criteria.map((criterion) => (
         <div key={criterion.id} className="mt-3 rounded-2xl bg-slate-50 p-3 text-center">
-          <p className="text-[11px] font-black uppercase tracking-wider text-[#5f1340]">{criterion.name}</p>
+          <p className="text-[11px] font-black uppercase tracking-wider text-[#20492C]">{criterion.name}</p>
           <p className="text-2xl font-black text-slate-800">{criterion.average === null ? '-' : `${fmt(criterion.average)} dari 4`}</p>
           <p className="text-[11px] font-medium text-slate-400">{criterion.scored_days} dari 2 penilaian</p>
           <div className="mt-2 flex items-center justify-center gap-2">
@@ -144,7 +144,7 @@ function MyOjtCard({ ojt }) {
             type="button"
             onClick={() => setOpen((value) => !value)}
             aria-expanded={open}
-            className="mt-3 flex w-full items-center justify-between text-[12.5px] font-black text-[#5f1340]"
+            className="mt-3 flex w-full items-center justify-between text-[12.5px] font-black text-[#20492C]"
           >
             Rincian penilaian
             <ChevronDown className={`w-4 h-4 transition-transform ${open ? 'rotate-180' : ''}`} aria-hidden="true" />
@@ -152,7 +152,7 @@ function MyOjtCard({ ojt }) {
           {open &&
             ojt.criteria.map((criterion) => (
               <div key={criterion.id} className="mt-2 rounded-2xl border border-slate-100 p-3">
-                <p className="text-[12.5px] font-black uppercase tracking-wider text-[#5f1340]">{criterion.name}</p>
+                <p className="text-[12.5px] font-black uppercase tracking-wider text-[#20492C]">{criterion.name}</p>
                 {criterion.progress && (
                   <>
                     <p className="pt-2 text-[12.5px] font-black text-slate-800">Kemajuan per sub-skill</p>
@@ -219,7 +219,7 @@ export default function Penilaian() {
             role="tab"
             aria-selected={tab === value}
             onClick={() => setTab(value)}
-            className={`rounded-2xl py-2.5 text-[12.5px] font-black transition ${tab === value ? 'bg-[#5f1340] text-white' : 'text-slate-500'}`}
+            className={`rounded-2xl py-2.5 text-[12.5px] font-black transition ${tab === value ? 'bg-[#20492C] text-white' : 'text-slate-500'}`}
           >
             {label}
           </button>

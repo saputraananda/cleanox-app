@@ -9,7 +9,7 @@ const PHASE_FROM_STATUS = { PRE: 'ASSIGNED', POST: 'PRE_DONE' };
 const PHASE_TO_STATUS = { PRE: 'PRE_DONE', POST: 'POST_DONE' };
 
 /** Peserta milik karyawan yang login. employee_id selalu dari token, bukan dari parameter. */
-async function findOwnParticipant(runQuery, participantId, employeeId, lock = false) {
+export async function findOwnParticipant(runQuery, participantId, employeeId, lock = false) {
   const [[participant]] = await runQuery(
     `SELECT p.*, b.version_id, b.training_id, b.start_at, b.status AS batch_status, b.start_at <= NOW() AS started,
             t.name AS training_name
@@ -23,6 +23,19 @@ async function findOwnParticipant(runQuery, participantId, employeeId, lock = fa
 }
 
 const pool = (sql, params) => academyPool.query(sql, params);
+
+/** Jumlah video aktif batch peserta yang belum selesai ditonton. Batch lama tidak punya video, jadi hasilnya 0. */
+const PENDING_VIDEOS_SQL = `(SELECT COUNT(*) FROM tr_batch_video bv JOIN mst_library_video v ON v.id = bv.video_id AND v.is_active = 1
+   WHERE bv.batch_id = %BATCH% AND NOT EXISTS (
+     SELECT 1 FROM tr_participant_video pv WHERE pv.participant_id = %PARTICIPANT% AND pv.video_id = bv.video_id AND pv.finished_at IS NOT NULL))`;
+const pendingVideosSql = (batch, participant) => PENDING_VIDEOS_SQL.replace('%BATCH%', batch).replace('%PARTICIPANT%', participant);
+
+async function pendingVideoCount(runQuery, participant) {
+  const [[row]] = await runQuery(`SELECT ${pendingVideosSql('?', '?')} AS n`, [participant.batch_id, participant.id]);
+  return Number(row.n);
+}
+
+const VIDEOS_FIRST = [400, 'Tonton semua video training dulu'];
 
 /** Soal test peserta, mengikuti versi batch dan topik yang di-assign. Urutannya juga dipakai untuk nomor soal di rapor. */
 async function getQuestions(runQuery, participant, phase) {
@@ -92,7 +105,8 @@ export const listMyTrainings = async (req, res) => {
   try {
     const [rows] = await academyPool.query(
       `SELECT p.id, p.status, p.pre_score, p.post_score, p.mentor_score, p.feedback_score, p.final_score, p.result_status,
-              b.start_at, b.start_at <= NOW() AS started, t.name AS training_name
+              b.start_at, b.start_at <= NOW() AS started, t.name AS training_name,
+              ${pendingVideosSql('p.batch_id', 'p.id')} AS videos_pending
        FROM tr_participant p
        JOIN tr_training_batch b ON b.id = p.batch_id
        JOIN mst_training t ON t.id = b.training_id
@@ -110,6 +124,7 @@ export const listMyTrainings = async (req, res) => {
         started: Boolean(p.started),
         status: p.status,
         report_ready: reportReady(p),
+        videos_pending: Number(p.videos_pending),
         ...(reportReady(p)
           ? {
               pre_score: p.pre_score,
@@ -144,6 +159,15 @@ export const getMyTraining = async (req, res) => {
       [participant.training_id]
     );
 
+    const [videos] = await academyPool.query(
+      `SELECT v.id, v.title, v.duration_seconds, pv.finished_at IS NOT NULL AS finished
+       FROM tr_batch_video bv
+       JOIN mst_library_video v ON v.id = bv.video_id AND v.is_active = 1
+       LEFT JOIN tr_participant_video pv ON pv.video_id = v.id AND pv.participant_id = ?
+       WHERE bv.batch_id = ? ORDER BY bv.sort_order, bv.id`,
+      [participant.id, participant.batch_id]
+    );
+
     const data = {
       id: participant.id,
       training_name: participant.training_name,
@@ -152,6 +176,8 @@ export const getMyTraining = async (req, res) => {
       status: participant.status,
       topics: topics.map((t) => t.name),
       materials: materials.map((m) => ({ id: m.id, file_name: m.file_name, url: toAssetUrl(m.file_path) })),
+      videos: videos.map((v) => ({ id: v.id, title: v.title, duration_seconds: v.duration_seconds, finished: Boolean(v.finished) })),
+      videos_pending: videos.filter((v) => !v.finished).length,
       report_ready: reportReady(participant),
     };
 
@@ -275,7 +301,7 @@ export const getTest = async (req, res) => {
 
   try {
     const participant = await findOwnParticipant(pool, req.params.id, req.user.employee_id);
-    const blocker = testBlocker(participant, phase);
+    const blocker = testBlocker(participant, phase) ?? (phase === 'POST' && (await pendingVideoCount(pool, participant)) > 0 ? VIDEOS_FIRST : null);
     if (blocker) return res.status(blocker[0]).json({ success: false, message: blocker[1] });
 
     const questions = await getQuestions(pool, participant, phase);
@@ -315,7 +341,7 @@ export const submitTest = async (req, res) => {
     const run = (sql, params) => conn.query(sql, params);
     // Dikunci supaya kirim dua kali (dobel tap atau dua HP) hanya tercatat sekali.
     const participant = await findOwnParticipant(run, req.params.id, req.user.employee_id, true);
-    const blocker = testBlocker(participant, phase);
+    const blocker = testBlocker(participant, phase) ?? (phase === 'POST' && (await pendingVideoCount(run, participant)) > 0 ? VIDEOS_FIRST : null);
     if (blocker) return await fail(blocker[0], blocker[1]);
 
     const questions = await getQuestions(run, participant, phase);

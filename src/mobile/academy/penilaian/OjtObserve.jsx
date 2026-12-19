@@ -70,7 +70,7 @@ export default function OjtObserve() {
       {ojt?.criteria.map((criterion, index) => (
         <section key={criterion.id} className={`space-y-3 ${index === 0 ? 'pt-4' : ''}`}>
           <div className="flex items-center justify-between gap-3 px-1 pt-2">
-            <h2 className="text-[13px] font-black uppercase tracking-wider text-[#5f1340]">{criterion.name}</h2>
+            <h2 className="text-[13px] font-black uppercase tracking-wider text-[#20492C]">{criterion.name}</h2>
             <span className="shrink-0 text-[12px] font-black text-slate-700">
               {criterion.average === null ? '-' : `${fmt(criterion.average)} dari 4`}
             </span>
@@ -110,7 +110,7 @@ export default function OjtObserve() {
                         {fmt(day.average)} dari 4
                       </span>
                     ) : (
-                      <span className="text-[11.5px] font-bold text-[#5f1340]">Belum dinilai</span>
+                      <span className="text-[11.5px] font-bold text-[#20492C]">Belum dinilai</span>
                     )}
                   </span>
                 </button>
@@ -135,7 +135,7 @@ export default function OjtObserve() {
                       type="button"
                       disabled={!complete || saving}
                       onClick={() => save(criterion, day)}
-                      className="mt-3 w-full rounded-2xl bg-[#5f1340] py-3 text-[13px] font-black text-white disabled:opacity-40"
+                      className="mt-3 w-full rounded-2xl bg-[#20492C] py-3 text-[13px] font-black text-white disabled:opacity-40"
                     >
                       {saving ? 'Menyimpan...' : 'Simpan penilaian'}
                     </button>

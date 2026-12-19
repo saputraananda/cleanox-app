@@ -20,6 +20,7 @@ import AcademyTraining from '@mobile/academy/components/TrainingDetail.jsx';
 import AcademyAnswers from '@mobile/academy/components/AnswerReview.jsx';
 import AcademyTest from '@mobile/academy/components/TestPage.jsx';
 import AcademyFeedback from '@mobile/academy/components/FeedbackPage.jsx';
+import AcademyVideo from '@mobile/academy/components/VideoPage.jsx';
 import AcademyPenilaian from '@mobile/academy/penilaian/index.jsx';
 import AcademyMentorBatch from '@mobile/academy/penilaian/MentorBatch.jsx';
 import AcademyMentorScore from '@mobile/academy/penilaian/MentorScore.jsx';
@@ -155,6 +156,8 @@ const mobileRoutes = [
     ['/mobile-worker/academy/penilaian/mentor/batch/:batchId', AcademyMentorBatch],
     ['/mobile-worker/academy/penilaian/mentor/:id', AcademyMentorScore],
     ['/mobile-worker/academy/penilaian/ojt/:id', AcademyOjtObserve],
+    ['/mobile-worker/academy/library/:videoId', AcademyVideo],
+    ['/mobile-worker/academy/:id/video/:videoId', AcademyVideo],
     ['/mobile-worker/academy/:id', AcademyTraining],
     ['/mobile-worker/academy/:id/answers', AcademyAnswers],
     ['/mobile-worker/academy/:id/test/:phase', AcademyTest],

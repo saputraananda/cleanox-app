@@ -44,7 +44,7 @@ export function nextStep(training) {
   if (training.report_ready) return null;
   if (!training.started) return `Mulai ${fmtDatetime(training.start_at)}`;
   if (training.status === 'ASSIGNED') return 'Kerjakan pre-test';
-  if (training.status === 'PRE_DONE') return 'Kerjakan post-test';
+  if (training.status === 'PRE_DONE') return training.videos_pending > 0 ? 'Tonton video training' : 'Kerjakan post-test';
   if (training.status === 'POST_DONE') return 'Isi feedback';
   return 'Menunggu penilaian';
 }

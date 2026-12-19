@@ -24,7 +24,7 @@ export function ProgressBadge({ progress }) {
 export function SubskillProgress({ criteria }) {
   return criteria.map((c) => (
     <div key={c.id} className="pt-3">
-      <p className="text-[11px] font-black uppercase tracking-wider text-[#5f1340]">{c.name}</p>
+      <p className="text-[11px] font-black uppercase tracking-wider text-[#20492C]">{c.name}</p>
       {c.subskills.map((s) => (
         <div key={s.id} className="flex items-center justify-between gap-3 pt-1.5 text-[12px] text-slate-600">
           <span className="min-w-0">{s.name}</span>

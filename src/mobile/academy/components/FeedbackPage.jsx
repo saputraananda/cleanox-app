@@ -54,7 +54,7 @@ export default function FeedbackPage() {
                   <label
                     key={value}
                     className={`rounded-xl border py-2.5 text-center text-[14px] font-black cursor-pointer ${
-                      answers[q.id]?.score === value ? 'border-[#5f1340] bg-[#5f1340] text-white' : 'border-slate-200 text-slate-600'
+                      answers[q.id]?.score === value ? 'border-[#20492C] bg-[#20492C] text-white' : 'border-slate-200 text-slate-600'
                     }`}
                   >
                     <input
@@ -83,7 +83,7 @@ export default function FeedbackPage() {
                 maxLength={2000}
                 value={answers[q.id]?.answer_text ?? ''}
                 onChange={(e) => setAnswer(q.id, { answer_text: e.target.value })}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[12.5px] text-slate-800 outline-none focus:border-[#5f1340]"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[12.5px] text-slate-800 outline-none focus:border-[#20492C]"
               />
             </label>
           )}
@@ -95,7 +95,7 @@ export default function FeedbackPage() {
           type="button"
           onClick={submit}
           disabled={submitting || missingScale}
-          className="w-full rounded-2xl bg-gradient-to-r from-[#5f1340] to-[#8a245c] py-3.5 text-[13px] font-black text-white shadow-lg disabled:opacity-50"
+          className="w-full rounded-2xl bg-gradient-to-r from-[#20492C] to-[#295733] py-3.5 text-[13px] font-black text-white shadow-lg disabled:opacity-50"
         >
           {submitting ? 'Mengirim...' : missingScale ? 'Isi semua pertanyaan nilai' : 'Kirim Feedback'}
         </button>

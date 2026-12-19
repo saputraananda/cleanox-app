@@ -79,7 +79,7 @@ export default function MentorScore() {
             type="button"
             disabled={!complete || saving}
             onClick={save}
-            className="w-full rounded-2xl bg-[#5f1340] py-3.5 text-[13.5px] font-black text-white disabled:opacity-40"
+            className="w-full rounded-2xl bg-[#20492C] py-3.5 text-[13.5px] font-black text-white disabled:opacity-40"
           >
             {saving ? 'Menyimpan...' : 'Simpan penilaian'}
           </button>

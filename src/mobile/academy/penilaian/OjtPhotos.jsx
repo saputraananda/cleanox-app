@@ -79,7 +79,7 @@ export default function OjtPhotos({ ojtId, criterion, day, participantName, onCh
 
   return (
     <div className="pt-3">
-      <p className="mb-2 text-[11.5px] font-black uppercase tracking-wider text-[#5f1340]">Foto hasil (wajib, maks {MAX_PHOTOS})</p>
+      <p className="mb-2 text-[11.5px] font-black uppercase tracking-wider text-[#20492C]">Foto hasil (wajib, maks {MAX_PHOTOS})</p>
       <input
         ref={fileInputRef}
         type="file"

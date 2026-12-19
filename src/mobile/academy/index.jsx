@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { ChevronRight } from 'lucide-react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { ChevronRight, PlayCircle } from 'lucide-react';
 import { getToken } from '@shared/utils/auth.js';
 import { setPageTitle } from './support/pageTitle.js';
 import AcademyShell, { Card, Message } from './components/AcademyShell.jsx';
@@ -12,7 +12,10 @@ export default function Academy() {
   const [trainings, setTrainings] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [tab, setTab] = useState('training');
+  const [searchParams] = useSearchParams();
+  const [tab, setTab] = useState(['rapor', 'library'].includes(searchParams.get('tab')) ? searchParams.get('tab') : 'training');
+  const [library, setLibrary] = useState(null);
+  const [libraryError, setLibraryError] = useState('');
 
   useEffect(() => {
     setPageTitle('Alora Academy');
@@ -30,15 +33,28 @@ export default function Academy() {
       .finally(() => setLoading(false));
   }, [navigate]);
 
+  // Library dimuat sekali saat tab pertama kali dibuka.
+  useEffect(() => {
+    if (tab !== 'library' || library) return;
+    api
+      .get('/academy/library')
+      .then((res) => setLibrary(res.data?.data || []))
+      .catch((err) => setLibraryError(errorMessage(err, 'Gagal memuat library')));
+  }, [tab, library]);
+
+  const TITLES = {
+    training: ['Training Saya', 'Test, feedback, rapor, dan materi training'],
+    rapor: ['Rapor Saya', 'Training, OJT, skill, dan sikap'],
+    library: ['Library', 'Video belajar untuk semua karyawan'],
+  };
+
   return (
-    <AcademyShell
-      title={tab === 'training' ? 'Training Saya' : 'Rapor Saya'}
-      subtitle={tab === 'training' ? 'Test, feedback, rapor, dan materi training' : 'Training, OJT, skill, dan sikap'}
-    >
-      <div className="bg-white rounded-[20px] shadow-[0_8px_32px_rgba(0,0,0,0.06)] border border-slate-100 p-1.5 grid grid-cols-2 gap-1.5" role="tablist">
+    <AcademyShell title={TITLES[tab][0]} subtitle={TITLES[tab][1]}>
+      <div className="bg-white rounded-[20px] shadow-[0_8px_32px_rgba(0,0,0,0.06)] border border-slate-100 p-1.5 grid grid-cols-3 gap-1.5" role="tablist">
         {[
           ['training', 'Training'],
           ['rapor', 'Rapor'],
+          ['library', 'Library'],
         ].map(([value, label]) => (
           <button
             key={value}
@@ -46,7 +62,7 @@ export default function Academy() {
             role="tab"
             aria-selected={tab === value}
             onClick={() => setTab(value)}
-            className={`rounded-2xl py-2.5 text-[12.5px] font-black transition ${tab === value ? 'bg-[#5f1340] text-white' : 'text-slate-500'}`}
+            className={`rounded-2xl py-2.5 text-[12.5px] font-black transition ${tab === value ? 'bg-[#20492C] text-white' : 'text-slate-500'}`}
           >
             {label}
           </button>
@@ -54,6 +70,27 @@ export default function Academy() {
       </div>
 
       {tab === 'rapor' && <RaporSaya />}
+
+      {tab === 'library' && libraryError && <Message tone="error">{libraryError}</Message>}
+      {tab === 'library' && !libraryError && !library && <Message>Memuat library...</Message>}
+      {tab === 'library' && library?.length === 0 && <Message>Belum ada video</Message>}
+      {tab === 'library' &&
+        library?.map((v) => (
+          <button key={v.id} type="button" onClick={() => navigate(`/mobile-worker/academy/library/${v.id}`)} className="w-full text-left">
+            <Card className="active:scale-[0.98] transition-transform">
+              <div className="flex items-center gap-3">
+                <PlayCircle className="w-6 h-6 text-[#20492C] shrink-0" aria-hidden="true" />
+                <div className="min-w-0 flex-1">
+                  <h2 className="text-[14px] font-black text-slate-800 leading-tight">{v.title}</h2>
+                  <p className="text-[11.5px] text-slate-400 mt-1">
+                    {Math.floor(v.duration_seconds / 60)}:{String(v.duration_seconds % 60).padStart(2, '0')} menit
+                  </p>
+                </div>
+                <ChevronRight className="w-5 h-5 text-slate-300 shrink-0" aria-hidden="true" />
+              </div>
+            </Card>
+          </button>
+        ))}
 
       {tab === 'training' && loading && <Message>Memuat training...</Message>}
       {tab === 'training' && error && <Message tone="error">{error}</Message>}
@@ -78,7 +115,7 @@ export default function Academy() {
                       Kepuasan {fmt(t.feedback_score)} dari 4
                     </p>
                   ) : (
-                    <p className={`text-[11.5px] font-bold mt-1.5 ${t.status === 'ABSENT' ? 'text-slate-400' : 'text-[#5f1340]'}`}>{step}</p>
+                    <p className={`text-[11.5px] font-bold mt-1.5 ${t.status === 'ABSENT' ? 'text-slate-400' : 'text-[#20492C]'}`}>{step}</p>
                   )}
                 </div>
                 <ChevronRight className="w-5 h-5 text-slate-300 shrink-0" aria-hidden="true" />

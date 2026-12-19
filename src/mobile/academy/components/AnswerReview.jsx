@@ -42,7 +42,7 @@ function Question({ question }) {
                 o.correct
                   ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
                   : o.selected
-                    ? 'border-[#5f1340] bg-[#5f1340]/5 text-[#5f1340]'
+                    ? 'border-[#20492C] bg-[#EEF8E3] text-[#20492C]'
                     : 'border-slate-200 text-slate-500'
               }`}
             >
@@ -103,7 +103,7 @@ export default function AnswerReview() {
             onClick={() => setPhase(test.phase)}
             className={`flex-1 rounded-2xl py-3 text-[13px] font-black ${
               phase === test.phase
-                ? 'bg-gradient-to-r from-[#5f1340] to-[#8a245c] text-white shadow-lg'
+                ? 'bg-gradient-to-r from-[#20492C] to-[#295733] text-white shadow-lg'
                 : 'bg-white border border-slate-200 text-slate-500'
             }`}
           >

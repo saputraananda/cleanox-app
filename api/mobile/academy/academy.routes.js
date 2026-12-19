@@ -10,6 +10,12 @@ import {
   submitFeedback,
   listMySkills,
 } from './controllers/academy.controller.js';
+import {
+  listLibrary,
+  getLibraryVideo,
+  startTrainingVideo,
+  finishTrainingVideo,
+} from './controllers/library.controller.js';
 import { getMyRapor } from './controllers/rapor.controller.js';
 import {
   listMentoring,
@@ -43,6 +49,10 @@ const uploadOjtPhotosWithErrorHandling = (req, res, next) => {
     res.status(400).json({ success: false, message });
   });
 };
+router.get('/library', listLibrary);
+router.get('/library/:id', getLibraryVideo);
+router.post('/trainings/:id/videos/:videoId/start', startTrainingVideo);
+router.post('/trainings/:id/videos/:videoId/finish', finishTrainingVideo);
 router.get('/trainings', listMyTrainings);
 router.get('/trainings/:id', getMyTraining);
 router.get('/trainings/:id/answers', getMyAnswers);

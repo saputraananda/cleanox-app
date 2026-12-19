@@ -13,7 +13,7 @@ export default function ScoreButtons({ value, onChange, label, legend = false })
             aria-label={`Nilai ${n}`}
             onClick={() => onChange(n)}
             className={`rounded-xl border py-2.5 text-[14px] font-black transition active:scale-[0.97] ${
-              value === n ? 'border-[#5f1340] bg-[#5f1340] text-white' : 'border-slate-200 bg-white text-slate-500'
+              value === n ? 'border-[#20492C] bg-[#20492C] text-white' : 'border-slate-200 bg-white text-slate-500'
             }`}
           >
             {n}

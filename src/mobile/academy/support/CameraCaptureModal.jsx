@@ -206,7 +206,7 @@ export default function CameraCaptureModal({
               type="button"
               onClick={handleCapture}
               disabled={!videoReady || !!camError || capturing}
-              className="h-[42px] rounded-[12px] bg-[#5f1340] text-white text-[12px] font-extrabold disabled:opacity-50"
+              className="h-[42px] rounded-[12px] bg-[#20492C] text-white text-[12px] font-extrabold disabled:opacity-50"
             >
               {capturing ? 'Memproses…' : 'Ambil Foto'}
             </button>
