@@ -26,6 +26,7 @@ import {
   uploadPosPaymentProof,
   deletePosPaymentProof,
   addPosTransactionPayment,
+  getPosPaymentSettings,
   voidPosTransactionPayment,
   updatePosTransactionHeaderOffers,
   updatePosTransactionTransportFee,
@@ -123,6 +124,7 @@ router.get('/payment-proof/:filename', servePosPaymentProof);
 router.get('/schedule-proof/:filename', servePosScheduleProof);
 router.get('/takehome-evidence/:filename', servePosTakehomeEvidenceFile);
 router.get('/care-report/tips', getCareReportTips);
+router.get('/payment-settings', getPosPaymentSettings);
 router.get('/', getPosTransactions);
 router.get('/:id', getPosTransactionDetail);
 

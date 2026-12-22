@@ -43,6 +43,7 @@ import {
   PosPaymentError,
   voidPosPayment,
 } from '../../shared/utils/posPayments.js';
+import { isBackdatePaymentAllowed } from '../../shared/utils/posSettings.js';
 import {
   assertBundleUsageLines,
   deductBundleBalances,
@@ -1327,6 +1328,15 @@ export const deletePosCustomerPhoto = async (req, res) => {
   } catch (error) {
     console.error('[pos/deletePosCustomerPhoto]', error.message);
     return res.status(500).json({ message: 'Gagal menghapus foto referensi customer' });
+  }
+};
+
+export const getPosPaymentSettings = async (req, res) => {
+  try {
+    return res.json({ allow_backdate_payment: await isBackdatePaymentAllowed(cleanoxPool) });
+  } catch (error) {
+    console.error('[pos/getPosPaymentSettings]', error.message);
+    return res.status(500).json({ message: 'Gagal memuat pengaturan pembayaran' });
   }
 };
 

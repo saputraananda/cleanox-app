@@ -89,6 +89,7 @@ export default function PosPaymentPanel({
   const [methodGroup, setMethodGroup] = useState('');
   const [amount, setAmount] = useState('');
   const [paidDate, setPaidDate] = useState(todayKeyJakarta());
+  const [allowBackdate, setAllowBackdate] = useState(false);
   const [reason, setReason] = useState('');
   const [chronology, setChronology] = useState('');
   const [complaint, setComplaint] = useState(null);
@@ -120,6 +121,17 @@ export default function PosPaymentPanel({
   if (isDp) excludedGroups.push(COLLABORATION_GROUP, COMPENSATION_METHOD_GROUP);
   if (isBundlePurchase) excludedGroups.push(COMPENSATION_METHOD_GROUP);
 
+  useEffect(() => {
+    let active = true;
+    api
+      .get('/pos-transactions/payment-settings')
+      .then(({ data }) => active && setAllowBackdate(Boolean(data.allow_backdate_payment)))
+      .catch(() => active && setAllowBackdate(false));
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const [memberWallet, setMemberWallet] = useState(null);
   useEffect(() => {
     setMemberWallet(null);
@@ -148,7 +160,7 @@ export default function PosPaymentPanel({
   const submitDisabled =
     saving ||
     !methodId ||
-    !paidDate ||
+    (allowBackdate && !paidDate) ||
     missingProof ||
     memberBalanceBlocked ||
     dpAmountInvalid ||
@@ -169,7 +181,7 @@ export default function PosPaymentPanel({
         kind: effectiveKind,
         payment_method_id: Number(methodId),
         amount: isDp ? amountNumber : undefined,
-        paid_date: paidDate,
+        paid_date: allowBackdate ? paidDate : undefined,
         compensation_reason: isCompensation ? reason.trim() : undefined,
         compensation_chronology: isCompensation ? chronology.trim() : undefined,
         compensation_complaint_id: isCompensation ? complaint.id : undefined,
@@ -451,13 +463,19 @@ export default function PosPaymentPanel({
             )}
             <label className="block space-y-1.5">
               <span className="text-xs font-semibold text-slate-600">Tanggal pembayaran</span>
-              <input
-                type="date"
-                max={todayKeyJakarta()}
-                value={paidDate}
-                onChange={(e) => setPaidDate(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm"
-              />
+              {allowBackdate ? (
+                <input
+                  type="date"
+                  max={todayKeyJakarta()}
+                  value={paidDate}
+                  onChange={(e) => setPaidDate(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm"
+                />
+              ) : (
+                <p className="rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-700">
+                  {formatPaidDate(todayKeyJakarta())}
+                </p>
+              )}
             </label>
             {settlementBlockedByPricing && (
               <p className="text-xs text-amber-700">

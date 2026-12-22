@@ -9,6 +9,7 @@ import {
 } from './posPaymentSummary.js';
 import { recalcPosTransactionMoney } from './posTransactionTotals.js';
 import { syncTransactionStatusFromAssignments } from './posTransactionStatusSync.js';
+import { isBackdatePaymentAllowed } from './posSettings.js';
 import { todayDateStringJakarta } from './posWorkerBusy.js';
 
 const COMPENSATION_TEXT_MAX_LENGTH = 2000;
@@ -177,6 +178,10 @@ export async function addPosPayment(
   assertRule(
     DATE_KEY_PATTERN.test(resolvedPaidDate) && resolvedPaidDate <= today,
     'Tanggal pembayaran tidak valid atau di masa depan'
+  );
+  assertRule(
+    resolvedPaidDate === today || (await isBackdatePaymentAllowed(connection)),
+    'Tanggal pembayaran harus hari ini. Backdate sedang dinonaktifkan'
   );
 
   const isCollaboration = isCollaborationMethod(method);
