@@ -2,6 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ArrowLeft, CalendarDays, ImagePlus, RefreshCw, X } from 'lucide-react';
 import api from '@shared/utils/api.js';
+import AgendaWorkerOptionCard from '@web/components/AgendaWorkerOptionCard.jsx';
+
+// Sama dengan LOCKED_AGENDA_WORKER_STATUSES di api/shared/utils/agendaHelpers.js
+const LOCKED_WORKER_STATUSES = ['On_Progress', 'Done'];
+const WORKER_EDITABLE_AGENDA_STATUSES = ['draft', 'scheduled'];
 
 const STATUS_BADGE = {
   draft: 'border-slate-200 bg-slate-50 text-slate-600',
@@ -33,6 +38,10 @@ export default function PosAgendaDetailPage() {
   const [error, setError] = useState('');
   const [uploading, setUploading] = useState(false);
   const [previewMap, setPreviewMap] = useState({});
+  const [editingWorkers, setEditingWorkers] = useState(false);
+  const [workerOptions, setWorkerOptions] = useState([]);
+  const [selectedWorkerIds, setSelectedWorkerIds] = useState([]);
+  const [savingWorkers, setSavingWorkers] = useState(false);
 
   const loadData = async () => {
     setLoading(true);
@@ -108,6 +117,50 @@ export default function PosAgendaDetailPage() {
       setBundle(data);
     } catch (err) {
       setError(err.response?.data?.message || 'Gagal membatalkan');
+    }
+  };
+
+  const openWorkerEditor = async () => {
+    setError('');
+    setSelectedWorkerIds((bundle.workers || []).map((worker) => Number(worker.employee_id)));
+    const isSingleDay = agenda.start_date === agenda.end_date;
+    try {
+      const { data } = await api.get('/pos-agenda/workers', {
+        params: {
+          start_date: agenda.start_date,
+          end_date: agenda.end_date || agenda.start_date,
+          ...(isSingleDay && agenda.agenda_time ? { agenda_time: agenda.agenda_time } : {}),
+        },
+      });
+      setWorkerOptions(data.workers || []);
+    } catch {
+      setWorkerOptions([]);
+    }
+    setEditingWorkers(true);
+  };
+
+  const toggleSelectedWorker = (employeeId) => {
+    const numericId = Number(employeeId);
+    setSelectedWorkerIds((previous) =>
+      previous.includes(numericId)
+        ? previous.filter((selectedId) => selectedId !== numericId)
+        : [...previous, numericId]
+    );
+  };
+
+  const handleSaveWorkers = async () => {
+    setSavingWorkers(true);
+    setError('');
+    try {
+      const { data } = await api.patch(`/pos-agenda/${id}/workers`, {
+        worker_ids: selectedWorkerIds,
+      });
+      setBundle(data);
+      setEditingWorkers(false);
+    } catch (err) {
+      setError(err.response?.data?.message || 'Gagal memperbarui teknisi');
+    } finally {
+      setSavingWorkers(false);
     }
   };
 
@@ -262,8 +315,74 @@ export default function PosAgendaDetailPage() {
       </section>
 
       <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 space-y-3">
-        <p className="text-sm font-semibold text-slate-900">Teknisi</p>
-        {(bundle.workers || []).length === 0 ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-sm font-semibold text-slate-900">Teknisi</p>
+          {editingWorkers ? (
+            <div className="flex items-center gap-2">
+              <p className="text-xs text-slate-500">{selectedWorkerIds.length} dipilih</p>
+              <button
+                type="button"
+                disabled={savingWorkers}
+                onClick={() => setEditingWorkers(false)}
+                className="rounded-xl border border-slate-200 px-3 py-2 text-sm font-semibold disabled:opacity-50"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={savingWorkers || selectedWorkerIds.length < 1}
+                onClick={handleSaveWorkers}
+                className="rounded-xl bg-violet-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50"
+              >
+                {savingWorkers ? 'Menyimpan...' : 'Simpan'}
+              </button>
+            </div>
+          ) : (
+            WORKER_EDITABLE_AGENDA_STATUSES.includes(agenda.status) && (
+              <button
+                type="button"
+                onClick={openWorkerEditor}
+                className="rounded-xl border border-slate-200 px-3 py-2 text-sm font-semibold"
+              >
+                Ubah teknisi
+              </button>
+            )
+          )}
+        </div>
+        {editingWorkers ? (
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {[
+              ...workerOptions,
+              ...(bundle.workers || [])
+                .filter(
+                  (assigned) =>
+                    !workerOptions.some(
+                      (option) => Number(option.employee_id) === Number(assigned.employee_id)
+                    )
+                )
+                .map((assigned) => ({
+                  employee_id: Number(assigned.employee_id),
+                  full_name: assigned.employee_name,
+                  phone_number: null,
+                })),
+            ].map((worker) => {
+              const assigned = (bundle.workers || []).find(
+                (item) => Number(item.employee_id) === Number(worker.employee_id)
+              );
+              const locked = LOCKED_WORKER_STATUSES.includes(assigned?.assignment_status);
+              return (
+                <AgendaWorkerOptionCard
+                  key={worker.employee_id}
+                  worker={worker}
+                  checked={selectedWorkerIds.includes(Number(worker.employee_id))}
+                  locked={locked}
+                  lockedLabel={assigned?.assignment_status}
+                  onToggle={toggleSelectedWorker}
+                />
+              );
+            })}
+          </div>
+        ) : (bundle.workers || []).length === 0 ? (
           <p className="text-sm text-slate-500">Tidak ada teknisi.</p>
         ) : (
           <div className="grid gap-2 sm:grid-cols-2">

@@ -18,7 +18,30 @@ export const AGENDA_WORKER_STATUSES = new Set([
   'Cancelled',
 ]);
 
-const DAY_NAMES_ID = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+// Teknisi yang sudah mulai / selesai tidak boleh dihapus: foto buktinya ikut terhapus (FK CASCADE).
+export const LOCKED_AGENDA_WORKER_STATUSES = new Set(['On_Progress', 'Done']);
+
+/**
+ * Hitung selisih daftar teknisi agenda.
+ * existingRows: [{ id, employee_id, assignment_status }]; desiredEmployeeIds: angka unik.
+ */
+export function planAgendaWorkerChanges(existingRows, desiredEmployeeIds) {
+  const desired = new Set(desiredEmployeeIds.map(Number));
+  const existingEmployeeIds = new Set(existingRows.map((row) => Number(row.employee_id)));
+
+  const removedRows = existingRows.filter((row) => !desired.has(Number(row.employee_id)));
+  return {
+    toInsertEmployeeIds: [...desired].filter((employeeId) => !existingEmployeeIds.has(employeeId)),
+    toDeleteRowIds: removedRows
+      .filter((row) => !LOCKED_AGENDA_WORKER_STATUSES.has(row.assignment_status))
+      .map((row) => Number(row.id)),
+    lockedRemovedEmployeeIds: removedRows
+      .filter((row) => LOCKED_AGENDA_WORKER_STATUSES.has(row.assignment_status))
+      .map((row) => Number(row.employee_id)),
+  };
+}
+
+const DAY_NAMES_ID =['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
 
 /** Normalize agenda DATE / date strings to YYYY-MM-DD (Asia/Jakarta; no H−1). */
 export function toDateKey(value) {

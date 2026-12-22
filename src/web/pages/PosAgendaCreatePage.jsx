@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import api from '@shared/utils/api.js';
+import AgendaWorkerOptionCard from '@web/components/AgendaWorkerOptionCard.jsx';
 import {
   formatMeterDimensionsLabel,
   isMeterPricedService,
@@ -861,32 +862,14 @@ export default function PosAgendaCreatePage() {
               <p className="text-sm text-slate-500">Tidak ada teknisi produksi tersedia.</p>
             ) : (
               <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                {workers.map((worker) => {
-                  const checked = form.worker_ids.includes(Number(worker.employee_id));
-                  return (
-                    <button
-                      key={worker.employee_id}
-                      type="button"
-                      onClick={() => toggleWorker(worker.employee_id)}
-                      className={`rounded-xl border px-3 py-3 text-left ${
-                        checked
-                          ? 'border-violet-300 bg-violet-50'
-                          : 'border-slate-200 bg-white hover:border-violet-200'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <p className="text-sm font-semibold text-slate-900">{worker.full_name}</p>
-                        {checked && <Check className="h-4 w-4 text-violet-700" />}
-                      </div>
-                      <p className="text-xs text-slate-500">{worker.phone_number || '-'}</p>
-                      {worker.is_busy && (
-                        <p className="mt-1 text-[11px] font-semibold text-amber-700">
-                          {worker.busy_reason || 'Busy'}
-                        </p>
-                      )}
-                    </button>
-                  );
-                })}
+                {workers.map((worker) => (
+                  <AgendaWorkerOptionCard
+                    key={worker.employee_id}
+                    worker={worker}
+                    checked={form.worker_ids.includes(Number(worker.employee_id))}
+                    onToggle={toggleWorker}
+                  />
+                ))}
               </div>
             )}
           </div>

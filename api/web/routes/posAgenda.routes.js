@@ -11,6 +11,7 @@ import {
   listAgendas,
   scheduleAgenda,
   serveAgendaActivityPhoto,
+  updateAgendaWorkers,
   uploadAgendaActivityPhotos,
 } from '../controllers/posAgenda.controller.js';
 import { authorizePosAccess } from './posAuthorize.js';
@@ -42,6 +43,7 @@ router.post('/', createAgenda);
 router.get('/:id', getAgendaDetail);
 router.post('/:id/schedule', scheduleAgenda);
 router.post('/:id/cancel', cancelAgenda);
+router.patch('/:id/workers', updateAgendaWorkers);
 router.post('/:id/activity-photos', handleActivityUpload, uploadAgendaActivityPhotos);
 router.delete('/:id/activity-photos/:photoId', deleteAgendaActivityPhoto);
 

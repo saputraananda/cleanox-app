@@ -12,6 +12,7 @@ import {
   eachDateKeyInclusive,
   formatAgendaTime,
   mapAgendaListRow,
+  planAgendaWorkerChanges,
   resolveAgendaCompletion,
   toDateKey,
   validateAgendaSchedule,
@@ -56,6 +57,30 @@ async function getProduksiWorkerIds() {
         .filter((id) => Number.isInteger(id) && id > 0)
     ),
   ];
+}
+
+/** Pastikan semua id adalah teknisi produksi aktif; kembalikan map employee_id → nama. */
+async function loadValidAgendaWorkers(workerIds) {
+  const produksiSet = new Set(await getProduksiWorkerIds());
+  if (workerIds.some((id) => !produksiSet.has(id))) {
+    return { ok: false, message: 'Teknisi tidak valid (hanya produksi aktif)' };
+  }
+
+  const [employeeRows] = await aloraPool.query(
+    `SELECT employee_id, full_name
+     FROM mst_employee
+     WHERE company_id = 3
+       AND exit_date IS NULL
+       AND employee_id IN (${workerIds.map(() => '?').join(',')})`,
+    workerIds
+  );
+  const nameByEmployeeId = new Map(
+    (employeeRows || []).map((row) => [Number(row.employee_id), row.full_name])
+  );
+  if (nameByEmployeeId.size !== workerIds.length) {
+    return { ok: false, message: 'Teknisi tidak ditemukan / nonaktif' };
+  }
+  return { ok: true, nameByEmployeeId };
 }
 
 async function loadAgendaBundle(agendaId, connection = cleanoxPool) {
@@ -377,27 +402,12 @@ export const createAgenda = async (req, res) => {
   try {
     await connection.beginTransaction();
 
-    const produksiIds = await getProduksiWorkerIds();
-    const produksiSet = new Set(produksiIds);
-    const invalidIds = workerIds.filter((id) => !produksiSet.has(id));
-    if (invalidIds.length) {
+    const workerCheck = await loadValidAgendaWorkers(workerIds);
+    if (!workerCheck.ok) {
       await connection.rollback();
-      return res.status(400).json({ message: 'Teknisi tidak valid (hanya produksi aktif)' });
+      return res.status(400).json({ message: workerCheck.message });
     }
-
-    const [empRows] = await aloraPool.query(
-      `SELECT employee_id, full_name
-       FROM mst_employee
-       WHERE company_id = 3
-         AND exit_date IS NULL
-         AND employee_id IN (${workerIds.map(() => '?').join(',')})`,
-      workerIds
-    );
-    const empMap = new Map((empRows || []).map((r) => [Number(r.employee_id), r.full_name]));
-    if (empMap.size !== workerIds.length) {
-      await connection.rollback();
-      return res.status(400).json({ message: 'Teknisi tidak ditemukan / nonaktif' });
-    }
+    const empMap = workerCheck.nameByEmployeeId;
 
     let resolvedItems = [];
     if (contentType === 'item_service') {
@@ -495,6 +505,96 @@ export const createAgenda = async (req, res) => {
     await connection.rollback();
     console.error('[pos-agenda/createAgenda]', error.message);
     return res.status(500).json({ message: 'Gagal menyimpan agenda' });
+  } finally {
+    connection.release();
+  }
+};
+
+export const updateAgendaWorkers = async (req, res) => {
+  const agendaId = Number(req.params.id);
+  if (!agendaId) return res.status(400).json({ message: 'ID agenda tidak valid' });
+
+  const workerIds = [
+    ...new Set((req.body?.worker_ids || []).map((id) => Number(id)).filter((id) => id > 0)),
+  ];
+  if (workerIds.length < 1) {
+    return res.status(400).json({ message: 'Minimal 1 teknisi wajib dipilih' });
+  }
+
+  const connection = await cleanoxPool.getConnection();
+  try {
+    await connection.beginTransaction();
+
+    const [[agenda]] = await connection.query(
+      `SELECT id, status FROM tr_agendas WHERE id = ? LIMIT 1 FOR UPDATE`,
+      [agendaId]
+    );
+    if (!agenda) {
+      await connection.rollback();
+      return res.status(404).json({ message: 'Agenda tidak ditemukan' });
+    }
+    if (!['draft', 'scheduled'].includes(String(agenda.status))) {
+      await connection.rollback();
+      return res
+        .status(409)
+        .json({ message: 'Teknisi hanya dapat diubah pada agenda draft atau terjadwal' });
+    }
+
+    const [existingRows] = await connection.query(
+      `SELECT id, employee_id, employee_name, assignment_status
+       FROM tr_agenda_workers
+       WHERE agenda_id = ?
+       FOR UPDATE`,
+      [agendaId]
+    );
+    const plan = planAgendaWorkerChanges(existingRows, workerIds);
+
+    if (plan.lockedRemovedEmployeeIds.length > 0) {
+      await connection.rollback();
+      const lockedNames = existingRows
+        .filter((row) => plan.lockedRemovedEmployeeIds.includes(Number(row.employee_id)))
+        .map((row) => row.employee_name)
+        .join(', ');
+      return res.status(400).json({
+        message: `Teknisi sudah mulai/selesai dan tidak dapat dihapus: ${lockedNames}`,
+      });
+    }
+
+    let newNameByEmployeeId = new Map();
+    if (plan.toInsertEmployeeIds.length > 0) {
+      const workerCheck = await loadValidAgendaWorkers(plan.toInsertEmployeeIds);
+      if (!workerCheck.ok) {
+        await connection.rollback();
+        return res.status(400).json({ message: workerCheck.message });
+      }
+      newNameByEmployeeId = workerCheck.nameByEmployeeId;
+    }
+
+    for (const employeeId of plan.toInsertEmployeeIds) {
+      await connection.query(
+        `INSERT INTO tr_agenda_workers (agenda_id, employee_id, employee_name, assignment_status)
+         VALUES (?, ?, ?, 'Assigned')`,
+        [agendaId, employeeId, newNameByEmployeeId.get(employeeId)]
+      );
+    }
+    if (plan.toDeleteRowIds.length > 0) {
+      await connection.query(
+        `DELETE FROM tr_agenda_workers WHERE id IN (${plan.toDeleteRowIds.map(() => '?').join(',')})`,
+        plan.toDeleteRowIds
+      );
+    }
+    await connection.query(
+      `UPDATE tr_agendas SET updated_by = ?, updated_at = NOW() WHERE id = ?`,
+      [req.user?.id || null, agendaId]
+    );
+
+    await connection.commit();
+    const bundle = await loadAgendaBundle(agendaId);
+    return res.json({ message: 'Teknisi agenda diperbarui', ...bundle });
+  } catch (error) {
+    await connection.rollback();
+    console.error('[pos-agenda/updateAgendaWorkers]', error.message);
+    return res.status(500).json({ message: 'Gagal memperbarui teknisi agenda' });
   } finally {
     connection.release();
   }

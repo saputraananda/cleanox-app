@@ -23,7 +23,6 @@ import { downloadPosInternalInvoicePdf } from '@web/utils/posInternalInvoicePdf.
 import { downloadPosOrderFormPdf } from '@web/utils/posOrderFormPdf.js';
 import PosTakehomeStageTimeline from '@web/components/PosTakehomeStageTimeline.jsx';
 import PosPaymentPanel from '@web/components/PosPaymentPanel.jsx';
-import PosWorkerAssistPanel from '@web/components/PosWorkerAssistPanel.jsx';
 import PosCareReportModal from '@web/components/PosCareReportModal.jsx';
 import cleanoxLogo from '../../assets/cleanox.png';
 import cleanoxMascot from '../../assets/cleanox-mascot.png';
@@ -2089,15 +2088,6 @@ export default function PosTransactionDetailPage() {
               Simpan Assignment
             </button>
           </form>
-          )}
-          {!isHistoryEntry && transaction.status !== 'Cancelled' && (
-            <PosWorkerAssistPanel
-              transactionId={id}
-              assignments={assignments}
-              items={items}
-              previewMap={evidencePreviewMap}
-              onChanged={() => loadData({ silent: true })}
-            />
           )}
             </>
           )}
