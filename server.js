@@ -32,6 +32,7 @@ import mobilePayslipRoutes from './api/mobile/routes/mobilePayslip.routes.js';
 import academyRoutes from './api/mobile/academy/academy.routes.js';
 import { CLEANOX_OJT_UPLOAD_DIR } from './api/mobile/academy/utils/academyUpload.js';
 import internalPayslipRoutes from './api/internal/routes/internalPayslip.routes.js';
+import internalPhotosRoutes from './api/internal/routes/internalPhotos.routes.js';
 import { getAppBuildId } from './api/shared/utils/appBuildVersion.js';
 
 
@@ -91,6 +92,7 @@ app.use('/api/mobile-payslip', mobilePayslipRoutes);
 app.use('/api/academy', academyRoutes);
 app.use('/cleanox-uploads/academy/ojt', express.static(CLEANOX_OJT_UPLOAD_DIR));
 app.use('/api/internal/payslips', internalPayslipRoutes);
+app.use('/api/internal/photos', internalPhotosRoutes);
 
 /* ── Avatar Image Proxy (Bypasses CORS for PDF & Client Images) ── */
 app.get('/api/avatar-proxy', (req, res) => {

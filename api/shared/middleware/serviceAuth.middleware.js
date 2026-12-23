@@ -16,15 +16,19 @@ const buildCanonicalString = ({ method, path, timestamp, contentSha256 }) =>
 export const signServiceRequest = ({ key, method, path, timestamp, contentSha256 }) =>
   crypto.createHmac('sha256', key).update(buildCanonicalString({ method, path, timestamp, contentSha256 })).digest('hex');
 
+const SLIP_GAJI_KEY_VARIABLES = { current: 'CLEANOX_SERVICE_KEY_CURRENT', next: 'CLEANOX_SERVICE_KEY_NEXT' };
+// Kunci foto dipisah dari kunci slip gaji: kebocoran di cleanox-customer tidak boleh membuka rute slip gaji.
+const PHOTO_KEY_VARIABLES = { current: 'CLEANOX_PHOTO_SERVICE_KEY_CURRENT', next: 'CLEANOX_PHOTO_SERVICE_KEY_NEXT' };
+
 // Kunci yang kosong atau terlalu pendek dianggap tidak ada.
-export function readServiceKeysFromEnvironment(environment = process.env) {
+export function readServiceKeysFromEnvironment(environment = process.env, keyVariables = SLIP_GAJI_KEY_VARIABLES) {
   const readKey = (name) => {
     const value = String(environment[name] || '').trim();
     return value.length >= MIN_SERVICE_KEY_LENGTH ? value : null;
   };
   return {
-    current: readKey('CLEANOX_SERVICE_KEY_CURRENT'),
-    next: readKey('CLEANOX_SERVICE_KEY_NEXT'),
+    current: readKey(keyVariables.current),
+    next: readKey(keyVariables.next),
   };
 }
 
@@ -49,11 +53,11 @@ export function verifyServiceSignature({ headers, method, path, keys, now = Date
 }
 
 // Dipasang SEBELUM multer: tanda tangan harus sah sebelum isi berkas dibaca.
-export function requireServiceSignature(req, res, next) {
-  const keys = readServiceKeysFromEnvironment();
+export const createServiceSignatureGuard = ({ keyVariables, notConfiguredMessage }) => (req, res, next) => {
+  const keys = readServiceKeysFromEnvironment(process.env, keyVariables);
   if (!keys.current) {
-    console.error('[service-auth] CLEANOX_SERVICE_KEY_CURRENT kosong atau kurang dari 32 karakter');
-    return res.status(503).json({ message: 'Layanan slip gaji belum dikonfigurasi' });
+    console.error(`[service-auth] ${keyVariables.current} kosong atau kurang dari ${MIN_SERVICE_KEY_LENGTH} karakter`);
+    return res.status(503).json({ message: notConfiguredMessage });
   }
 
   const result = verifyServiceSignature({ headers: req.headers, method: req.method, path: req.originalUrl, keys });
@@ -64,4 +68,14 @@ export function requireServiceSignature(req, res, next) {
 
   req.serviceContentSha256 = result.contentSha256;
   return next();
-}
+};
+
+export const requireServiceSignature = createServiceSignatureGuard({
+  keyVariables: SLIP_GAJI_KEY_VARIABLES,
+  notConfiguredMessage: 'Layanan slip gaji belum dikonfigurasi',
+});
+
+export const requirePhotoServiceSignature = createServiceSignatureGuard({
+  keyVariables: PHOTO_KEY_VARIABLES,
+  notConfiguredMessage: 'Layanan foto belum dikonfigurasi',
+});
