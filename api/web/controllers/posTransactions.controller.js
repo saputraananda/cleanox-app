@@ -9,7 +9,7 @@ import cleanoxPool, { aloraPool } from '../../shared/db/cleanox.js';
 import { getMemberWalletBalance, getMyWaschenCustomer } from '../../shared/utils/myWaschenBalance.js';
 import { buildCustomerOrderMessage } from '../../shared/utils/posCustomerOrderMessage.js';
 import { buildGroupOrderMessage } from '../../shared/utils/posGroupOrderMessage.js';
-import { appendTrackingLine } from '../../shared/utils/customerTracking.js';
+import { appendTrackingLine, buildTrackingLine } from '../../shared/utils/customerTracking.js';
 import {
   applyAdminGcBillingHours,
   calculateGcBillingHours,
@@ -1162,6 +1162,7 @@ export const getPosTransactionDetail = async (req, res) => {
     return res.json({
       transaction: {
         ...transaction,
+        tracking_line: buildTrackingLine(transaction.transaction_no),
         service_mode: transaction.service_mode || 'home_service',
         entry_kind: transaction.entry_kind || 'service',
         customer_bundle_id:

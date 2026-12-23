@@ -494,7 +494,7 @@ export default function PosTransactionDetailPage() {
       );
     }
 
-    return buildCustomerOrderMessage({
+    const customerMessage = buildCustomerOrderMessage({
       customerName: transaction.customer_name,
       customerPhone: transaction.customer_phone,
       customerAddress: transaction.customer_address,
@@ -527,6 +527,8 @@ export default function PosTransactionDetailPage() {
       finalAmount: transaction.final_amount,
       pricingFinalized: Boolean(transaction.pricing_finalized_at),
     });
+    // baris lacak dihitung server (butuh secret); kosong bila server belum dikonfigurasi
+    return transaction.tracking_line ? `${customerMessage}\n\n${transaction.tracking_line}` : customerMessage;
   }, [detail]);
 
   const groupMessagePreview = useMemo(() => {
