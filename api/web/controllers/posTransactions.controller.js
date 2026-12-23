@@ -9,6 +9,7 @@ import cleanoxPool, { aloraPool } from '../../shared/db/cleanox.js';
 import { getMemberWalletBalance, getMyWaschenCustomer } from '../../shared/utils/myWaschenBalance.js';
 import { buildCustomerOrderMessage } from '../../shared/utils/posCustomerOrderMessage.js';
 import { buildGroupOrderMessage } from '../../shared/utils/posGroupOrderMessage.js';
+import { appendTrackingLine } from '../../shared/utils/customerTracking.js';
 import {
   applyAdminGcBillingHours,
   calculateGcBillingHours,
@@ -2472,22 +2473,25 @@ export const createPosTransaction = async (req, res) => {
       })),
     });
 
-    const customerMessageTemplate = buildCustomerOrderMessage({
-      customerName: snapshotName,
-      customerPhone: snapshotPhone,
-      customerAddress: snapshotAddress,
-      serviceDate: resolvedServiceDate,
-      serviceMode: service_mode,
-      transactionNo,
-      items: messageItems,
-      totalPeople: totalPeopleCount,
-      finalAmount,
-      subtotalAmount: toMoney(subtotal),
-      discountAmount: toMoney(discount),
-      transportFee,
-      paymentStatus: 'belum_lunas',
-      pricingFinalized: Boolean(pricingFinalizedAtCreate),
-    });
+    const customerMessageTemplate = appendTrackingLine(
+      buildCustomerOrderMessage({
+        customerName: snapshotName,
+        customerPhone: snapshotPhone,
+        customerAddress: snapshotAddress,
+        serviceDate: resolvedServiceDate,
+        serviceMode: service_mode,
+        transactionNo,
+        items: messageItems,
+        totalPeople: totalPeopleCount,
+        finalAmount,
+        subtotalAmount: toMoney(subtotal),
+        discountAmount: toMoney(discount),
+        transportFee,
+        paymentStatus: 'belum_lunas',
+        pricingFinalized: Boolean(pricingFinalizedAtCreate),
+      }),
+      transactionNo
+    );
 
     const initialStatus = isHistoryEntry ? 'Completed' : 'Scheduled';
     const resolvedWaktuJalan =

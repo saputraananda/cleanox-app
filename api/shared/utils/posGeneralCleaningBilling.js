@@ -260,16 +260,20 @@ export async function finalizeGeneralCleaningPricingFromWindow(
     })),
   });
 
-  const customerMessageTemplate = buildCustomerOrderMessage({
-    customerName: tx.customer_name,
-    customerPhone: tx.customer_phone,
-    customerAddress: tx.customer_address,
-    serviceDate: tx.service_date,
-    items: messageItems,
-    totalPeople: tx.total_people,
-    finalAmount,
-    pricingFinalized: true,
-  });
+  const { appendTrackingLine } = await import('./customerTracking.js');
+  const customerMessageTemplate = appendTrackingLine(
+    buildCustomerOrderMessage({
+      customerName: tx.customer_name,
+      customerPhone: tx.customer_phone,
+      customerAddress: tx.customer_address,
+      serviceDate: tx.service_date,
+      items: messageItems,
+      totalPeople: tx.total_people,
+      finalAmount,
+      pricingFinalized: true,
+    }),
+    tx.transaction_no
+  );
 
   await connection.query(
     `UPDATE tr_transactions

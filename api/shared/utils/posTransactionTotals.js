@@ -1,5 +1,6 @@
 import { buildCustomerOrderMessage } from './posCustomerOrderMessage.js';
 import { buildGroupOrderMessage } from './posGroupOrderMessage.js';
+import { appendTrackingLine } from './customerTracking.js';
 import { isGeneralCleaningCategory } from './posGeneralCleaningBilling.js';
 import {
   isMeterPricedService,
@@ -207,16 +208,19 @@ export async function recalcPosTransactionMoney(
     })),
   });
 
-  const customerMessageTemplate = buildCustomerOrderMessage({
-    customerName: transaction.customer_name,
-    customerPhone: transaction.customer_phone,
-    customerAddress: transaction.customer_address,
-    serviceDate: transaction.service_date,
-    items: messageItems,
-    totalPeople: transaction.total_people,
-    finalAmount,
-    pricingFinalized: !hasGcPending,
-  });
+  const customerMessageTemplate = appendTrackingLine(
+    buildCustomerOrderMessage({
+      customerName: transaction.customer_name,
+      customerPhone: transaction.customer_phone,
+      customerAddress: transaction.customer_address,
+      serviceDate: transaction.service_date,
+      items: messageItems,
+      totalPeople: transaction.total_people,
+      finalAmount,
+      pricingFinalized: !hasGcPending,
+    }),
+    transaction.transaction_no
+  );
 
   await connection.query(
     `UPDATE tr_transactions
