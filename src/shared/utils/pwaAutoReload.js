@@ -1,6 +1,6 @@
 const STORAGE_KEY = 'cleanox_pwa_build_id';
 
-function isMobileWorkerOrStandalone() {
+export function isMobileWorkerOrStandalone() {
   if (typeof window === 'undefined') return false;
   const pathOk = window.location.pathname.startsWith('/mobile-worker');
   const standalone =
