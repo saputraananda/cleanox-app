@@ -1326,6 +1326,233 @@ export const advanceTakehomeStage = async (req, res) => {
   }
 };
 
+/** Nota whose evidence an admin may change, or the reason it cannot be changed. */
+async function findEditableEvidenceNota(transactionId) {
+  const [[transaction]] = await cleanoxPool.query(
+    `SELECT status, service_mode, is_history_entry FROM tr_transactions WHERE id = ?`,
+    [transactionId || 0]
+  );
+  if (!transaction) {
+    return { error: { status: 404, message: 'Transaksi POS tidak ditemukan' } };
+  }
+  if (
+    transaction.status === 'Cancelled'
+    || isTakeHomeServiceMode(transaction.service_mode)
+    || Number(transaction.is_history_entry)
+  ) {
+    return { error: { status: 400, message: 'Foto nota ini tidak bisa diubah' } };
+  }
+  return { transaction };
+}
+
+function logAdminEvidence(req, transactionId, status, action) {
+  const adminName = req.user.name || req.user.username || `#${req.user.id}`;
+  return createPosTracking(
+    cleanoxPool,
+    transactionId,
+    status,
+    'Diisi admin',
+    `${adminName} ${action}`,
+    req.user.id
+  ).catch((error) => console.error('[pos/adminEvidence] log', error.message));
+}
+
+/** Admin adds a before/after photo from the nota page, whatever the task status is. */
+export const uploadAdminEvidencePhoto = async (req, res) => {
+  const transactionId = Number(req.params.id);
+  const transactionItemId = Number(req.params.itemId);
+  const { kind } = req.params;
+
+  if (!['before', 'after'].includes(kind)) {
+    return res.status(400).json({ message: 'Jenis foto tidak valid' });
+  }
+  const file = req.files?.[`${kind}_photo`]?.[0];
+  if (!file) {
+    return res.status(400).json({ message: 'Pilih foto terlebih dahulu' });
+  }
+
+  try {
+    const { transaction, error } = await findEditableEvidenceNota(transactionId);
+    if (error) {
+      return res.status(error.status).json({ message: error.message });
+    }
+    if (!(await assertTransactionItemOwned(transactionId, transactionItemId))) {
+      return res.status(400).json({ message: 'Item layanan tidak valid untuk transaksi ini' });
+    }
+
+    // The admin names who did the work; the file name carries that worker's id.
+    const [[assignment]] = await cleanoxPool.query(
+      `SELECT id, employee_id, employee_name
+       FROM tr_worker_assignments
+       WHERE id = ? AND transaction_id = ? AND assignment_status <> 'Rejected'`,
+      [Number(req.body.assignment_id) || 0, transactionId]
+    );
+    if (!assignment) {
+      return res.status(400).json({ message: 'Pilih worker untuk foto ini' });
+    }
+
+    const grouped = await loadSharedPhotosGrouped(cleanoxPool, transactionId);
+    const photoCount = grouped.byItem.get(transactionItemId)?.[kind]?.length || 0;
+    if (photoCount >= MAX_PHOTOS_PER_KIND_PER_ITEM) {
+      return res.status(400).json({
+        message: `Maksimal ${MAX_PHOTOS_PER_KIND_PER_ITEM} foto ${kind} per layanan`,
+      });
+    }
+
+    const photo = await saveTaskEvidencePhoto(
+      assignment.employee_id,
+      assignment.id,
+      kind,
+      file,
+      { transactionItemId }
+    );
+    await cleanoxPool.query(
+      `INSERT INTO tr_worker_assignment_photos
+        (assignment_id, transaction_item_id, kind, photo_file, photo_path, sort_order, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, NOW())`,
+      [assignment.id, transactionItemId, kind, photo.file, photo.path, photoCount]
+    );
+
+    await logAdminEvidence(
+      req,
+      transactionId,
+      transaction.status,
+      `menambah foto ${kind} atas nama ${assignment.employee_name}`
+    );
+
+    return res.json({ message: 'Foto ditambahkan' });
+  } catch (error) {
+    console.error('[pos/uploadAdminEvidencePhoto]', error.message);
+    return res.status(500).json({ message: 'Gagal mengunggah foto' });
+  }
+};
+
+export const deleteAdminEvidencePhoto = async (req, res) => {
+  const transactionId = Number(req.params.id);
+
+  try {
+    const { transaction, error } = await findEditableEvidenceNota(transactionId);
+    if (error) {
+      return res.status(error.status).json({ message: error.message });
+    }
+
+    const [[photo]] = await cleanoxPool.query(
+      `SELECT p.*
+       FROM tr_worker_assignment_photos p
+       INNER JOIN tr_worker_assignments a ON a.id = p.assignment_id
+       WHERE p.id = ? AND a.transaction_id = ?`,
+      [Number(req.params.photoId) || 0, transactionId]
+    );
+    if (!photo) {
+      return res.status(404).json({ message: 'Foto tidak ditemukan' });
+    }
+
+    await removeEvidencePhoto(photo);
+    await logAdminEvidence(req, transactionId, transaction.status, `menghapus foto ${photo.kind}`);
+
+    return res.json({ message: 'Foto dihapus' });
+  } catch (error) {
+    console.error('[pos/deleteAdminEvidencePhoto]', error.message);
+    return res.status(500).json({ message: 'Gagal menghapus foto' });
+  }
+};
+
+const ADMIN_STATUS_ORDER = ['Assigned', 'In_Schedule', 'On_Progress', 'Done'];
+
+/** Admin moves one chosen worker forward; the nota status and pricing follow from it. */
+export const updateAdminAssignmentStatus = async (req, res) => {
+  const transactionId = Number(req.params.id);
+  const assignmentId = Number(req.params.assignmentId);
+  const status = String(req.body?.status || '');
+
+  let startedAt = null;
+  let completedAt = null;
+  try {
+    if (status === 'Done') {
+      ({ startedAt, completedAt } = parseAdminWorkTime(req.body));
+    } else if (status === 'On_Progress') {
+      startedAt = parseWorkDateTime(req.body?.started_at, 'Jam mulai').sql;
+    }
+  } catch (error) {
+    return res.status(400).json({ message: error.message });
+  }
+
+  const { error: notaError } = await findEditableEvidenceNota(transactionId);
+  if (notaError) {
+    return res.status(notaError.status).json({ message: notaError.message });
+  }
+
+  const connection = await cleanoxPool.getConnection();
+  try {
+    await connection.beginTransaction();
+
+    const [[assignment]] = await connection.query(
+      `SELECT employee_name, assignment_status
+       FROM tr_worker_assignments
+       WHERE id = ? AND transaction_id = ?
+       FOR UPDATE`,
+      [assignmentId || 0, transactionId]
+    );
+    if (!assignment) {
+      await connection.rollback();
+      return res.status(404).json({ message: 'Worker tidak ditemukan di nota ini' });
+    }
+
+    const currentStep = ADMIN_STATUS_ORDER.indexOf(assignment.assignment_status);
+    if (currentStep < 0 || ADMIN_STATUS_ORDER.indexOf(status) <= currentStep) {
+      await connection.rollback();
+      return res.status(409).json({
+        message: `Status ${assignment.assignment_status} tidak bisa diubah menjadi ${status}`,
+      });
+    }
+
+    await connection.query(
+      `UPDATE tr_worker_assignments
+       SET assignment_status = ?,
+           responded_at = COALESCE(responded_at, NOW()),
+           started_at = COALESCE(?, started_at),
+           completed_at = COALESCE(?, completed_at),
+           updated_at = NOW()
+       WHERE id = ?`,
+      [status, startedAt, completedAt, assignmentId]
+    );
+
+    await syncTransactionStatusFromAssignments(connection, transactionId);
+
+    const [[remaining]] = await connection.query(
+      `SELECT COUNT(*) AS total
+       FROM tr_worker_assignments
+       WHERE transaction_id = ?
+         AND assignment_status NOT IN ('Done', 'Cancelled', 'Rejected', 'Replaced')`,
+      [transactionId]
+    );
+    if (status === 'Done' && Number(remaining.total) === 0) {
+      await finalizeGeneralCleaningPricing(connection, transactionId, { actorId: req.user.id });
+    }
+
+    await connection.commit();
+
+    const [[transaction]] = await cleanoxPool.query(
+      `SELECT status FROM tr_transactions WHERE id = ?`,
+      [transactionId]
+    );
+    await logAdminEvidence(
+      req,
+      transactionId,
+      transaction.status,
+      `mengubah status ${assignment.employee_name} menjadi ${status}`
+    );
+
+    return res.json({ message: 'Status worker diperbarui' });
+  } catch (error) {
+    await connection.rollback();
+    console.error('[pos/updateAdminAssignmentStatus]', error.message);
+    return res.status(500).json({ message: error.message || 'Gagal mengubah status worker' });
+  } finally {
+    connection.release();
+  }
+};
+
 export const uploadBeforePhoto = async (req, res) => {
   const employeeId = req.user?.id;
   const assignmentId = Number(req.params.assignmentId);
@@ -1684,6 +1911,64 @@ export const upsertItemWorkNote = async (req, res) => {
   }
 };
 
+/** Deletes the photo row and file, then points the assignment's legacy columns at what is left. */
+async function removeEvidencePhoto(photo) {
+  const photoId = photo.id;
+  const photoOwnerAssignmentId = Number(photo.assignment_id);
+
+  await cleanoxPool.query(`DELETE FROM tr_worker_assignment_photos WHERE id = ?`, [photoId]);
+
+  const diskPath = path.join(TASK_EVIDENCE_BASE, path.basename(photo.photo_file || ''));
+  if (photo.photo_file && fs.existsSync(diskPath)) {
+    try {
+      fs.unlinkSync(diskPath);
+    } catch {
+      // ignore disk cleanup failure
+    }
+  }
+
+  const [[latest]] = await cleanoxPool.query(
+    `SELECT photo_file, photo_path, created_at
+     FROM tr_worker_assignment_photos
+     WHERE assignment_id = ? AND kind = ?
+     ORDER BY sort_order DESC, id DESC
+     LIMIT 1`,
+    [photoOwnerAssignmentId, photo.kind]
+  );
+
+  if (photo.kind === 'before') {
+    await cleanoxPool.query(
+      `UPDATE tr_worker_assignments
+       SET before_photo_file = ?,
+           before_photo_path = ?,
+           before_photo_at = ?,
+           updated_at = NOW()
+       WHERE id = ?`,
+      [
+        latest?.photo_file || null,
+        latest?.photo_path || null,
+        latest?.created_at || null,
+        photoOwnerAssignmentId,
+      ]
+    );
+  } else if (photo.kind === 'after') {
+    await cleanoxPool.query(
+      `UPDATE tr_worker_assignments
+       SET after_photo_file = ?,
+           after_photo_path = ?,
+           after_photo_at = ?,
+           updated_at = NOW()
+       WHERE id = ?`,
+      [
+        latest?.photo_file || null,
+        latest?.photo_path || null,
+        latest?.created_at || null,
+        photoOwnerAssignmentId,
+      ]
+    );
+  }
+}
+
 export const deleteAssignmentPhoto = async (req, res) => {
   const employeeId = req.user?.id;
   const assignmentId = Number(req.params.assignmentId);
@@ -1715,59 +2000,7 @@ export const deleteAssignmentPhoto = async (req, res) => {
       return res.status(404).json({ message: 'Foto tidak ditemukan' });
     }
 
-    const photoOwnerAssignmentId = Number(photo.assignment_id);
-
-    await cleanoxPool.query(`DELETE FROM tr_worker_assignment_photos WHERE id = ?`, [photoId]);
-
-    const diskPath = path.join(TASK_EVIDENCE_BASE, path.basename(photo.photo_file || ''));
-    if (photo.photo_file && fs.existsSync(diskPath)) {
-      try {
-        fs.unlinkSync(diskPath);
-      } catch {
-        // ignore disk cleanup failure
-      }
-    }
-
-    const [[latest]] = await cleanoxPool.query(
-      `SELECT photo_file, photo_path, created_at
-       FROM tr_worker_assignment_photos
-       WHERE assignment_id = ? AND kind = ?
-       ORDER BY sort_order DESC, id DESC
-       LIMIT 1`,
-      [photoOwnerAssignmentId, photo.kind]
-    );
-
-    if (photo.kind === 'before') {
-      await cleanoxPool.query(
-        `UPDATE tr_worker_assignments
-         SET before_photo_file = ?,
-             before_photo_path = ?,
-             before_photo_at = ?,
-             updated_at = NOW()
-         WHERE id = ?`,
-        [
-          latest?.photo_file || null,
-          latest?.photo_path || null,
-          latest?.created_at || null,
-          photoOwnerAssignmentId,
-        ]
-      );
-    } else if (photo.kind === 'after') {
-      await cleanoxPool.query(
-        `UPDATE tr_worker_assignments
-         SET after_photo_file = ?,
-             after_photo_path = ?,
-             after_photo_at = ?,
-             updated_at = NOW()
-         WHERE id = ?`,
-        [
-          latest?.photo_file || null,
-          latest?.photo_path || null,
-          latest?.created_at || null,
-          photoOwnerAssignmentId,
-        ]
-      );
-    }
+    await removeEvidencePhoto(photo);
 
     const refreshed = await getAssignmentOwnedByUser(assignmentId, employeeId);
     const photosMap = await listAssignmentPhotos([assignmentId]);

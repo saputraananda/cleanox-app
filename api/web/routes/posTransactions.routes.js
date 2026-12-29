@@ -50,10 +50,13 @@ import { actAsWorker } from '../middleware/actAsWorker.middleware.js';
 import {
   acceptTask,
   completeTask,
+  deleteAdminEvidencePhoto,
   deleteAssignmentPhoto,
   handleEvidenceUpload,
   startTask,
   submitSurveyExternal,
+  updateAdminAssignmentStatus,
+  uploadAdminEvidencePhoto,
   uploadAfterPhoto,
   uploadBeforePhoto,
   upsertItemWorkNote,
@@ -155,6 +158,9 @@ router.delete(`${assist}/photos/:photoId`, actAsWorker('menghapus foto'), delete
 router.put(`${assist}/items/:itemId/work-note`, actAsWorker('mengisi catatan layanan'), upsertItemWorkNote);
 router.post(`${assist}/survey-external`, actAsWorker('menandai survey eksternal'), submitSurveyExternal);
 router.post(`${assist}/complete`, actAsWorker('menyelesaikan tugas'), completeTask);
+router.post('/:id/items/:itemId/evidence/:kind', handleEvidenceUpload, uploadAdminEvidencePhoto);
+router.delete('/:id/evidence/photos/:photoId', deleteAdminEvidencePhoto);
+router.patch('/:id/assignments/:assignmentId/status', updateAdminAssignmentStatus);
 router.patch('/:id/takehome-stages/:stage', updatePosTakehomeStage);
 router.post('/:id/takehome-stages/:stage/clear', clearPosTakehomeStage);
 router.post(

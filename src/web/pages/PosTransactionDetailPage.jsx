@@ -25,6 +25,12 @@ import PosTakehomeStageTimeline from '@web/components/PosTakehomeStageTimeline.j
 import PosPaymentPanel from '@web/components/PosPaymentPanel.jsx';
 import PosCareReportModal from '@web/components/PosCareReportModal.jsx';
 import cleanoxLogo from '../../assets/cleanox.png';
+
+const WORKER_STATUS_ORDER = ['Assigned', 'In_Schedule', 'On_Progress', 'Done'];
+
+/** ISO timestamp to the value of <input type="datetime-local"> in WIB. */
+const toWibInputValue = (value) =>
+  value ? new Date(new Date(value).getTime() + 7 * 3600 * 1000).toISOString().slice(0, 16) : '';
 import cleanoxMascot from '../../assets/cleanox-mascot.png';
 import { COMPENSATION_METHOD_GROUP } from '@web/utils/posPaymentMethods.js';
 import { getPaymentStatusBadge } from '@web/utils/posPaymentStatus.js';
@@ -169,6 +175,9 @@ export default function PosTransactionDetailPage() {
   const paymentProofFileInputRef = useRef(null);
   const [customerPhotoUploading, setCustomerPhotoUploading] = useState(false);
   const [paymentProofUploading, setPaymentProofUploading] = useState(false);
+  const [evidenceUploading, setEvidenceUploading] = useState(false);
+  const [evidenceAssignmentId, setEvidenceAssignmentId] = useState('');
+  const [workerStatusForm, setWorkerStatusForm] = useState({ status: '', startedAt: '', completedAt: '' });
   const [paymentPreviewMap, setPaymentPreviewMap] = useState({});
   const paymentPreviewMapRef = useRef({});
   const [paymentMethods, setPaymentMethods] = useState([]);
@@ -782,6 +791,26 @@ export default function PosTransactionDetailPage() {
   } = detail;
   const isTakeHome = String(transaction.service_mode || 'home_service') === 'take_home';
   const isHistoryEntry = Boolean(transaction.is_history_entry);
+  const canEditEvidence = !isHistoryEntry && transaction.status !== 'Cancelled';
+  const evidenceWorkers = (assignments || []).filter((row) => row.assignment_status !== 'Rejected');
+  // One worker needs no choice; with several the admin has to pick.
+  const selectedEvidenceWorkerId =
+    evidenceWorkers.length === 1 ? evidenceWorkers[0].id : evidenceAssignmentId;
+  const selectedEvidenceWorker = evidenceWorkers.find(
+    (row) => String(row.id) === String(selectedEvidenceWorkerId)
+  );
+  const nextWorkerStatuses = selectedEvidenceWorker
+    ? WORKER_STATUS_ORDER.slice(
+        WORKER_STATUS_ORDER.indexOf(selectedEvidenceWorker.assignment_status) + 1
+      )
+    : [];
+  const workerStartedAt =
+    workerStatusForm.startedAt || toWibInputValue(selectedEvidenceWorker?.started_at);
+  const needsStartTime = ['On_Progress', 'Done'].includes(workerStatusForm.status);
+  const isWorkerStatusReady =
+    Boolean(workerStatusForm.status) &&
+    (!needsStartTime || Boolean(workerStartedAt)) &&
+    (workerStatusForm.status !== 'Done' || Boolean(workerStatusForm.completedAt));
   const isBundlePurchase = String(transaction.entry_kind || '') === 'bundle_purchase';
   const isCompensationApplied =
     transaction.payment_method?.method_group === COMPENSATION_METHOD_GROUP;
@@ -865,6 +894,60 @@ export default function PosTransactionDetailPage() {
     } finally {
       setPaymentProofUploading(false);
     }
+  };
+
+  const runEvidenceRequest = async (request, fallbackMessage) => {
+    setEvidenceUploading(true);
+    setError('');
+    try {
+      await request();
+      await loadData({ silent: true });
+    } catch (err) {
+      const message = err.response?.data?.message || fallbackMessage;
+      setError(message);
+      window.alert(message);
+    } finally {
+      setEvidenceUploading(false);
+    }
+  };
+
+  const handleAddEvidencePhoto = (itemId, kind, assignmentId, event) => {
+    const input = event.target;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+
+    runEvidenceRequest(async () => {
+      const formData = new FormData();
+      formData.append('assignment_id', assignmentId);
+      formData.append(`${kind}_photo`, await compressImageClient(file));
+      await api.post(`/pos-transactions/${id}/items/${itemId}/evidence/${kind}`, formData, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+    }, 'Gagal mengunggah foto');
+  };
+
+  const handleDeleteEvidencePhoto = (photoId) => {
+    if (!window.confirm('Hapus foto ini? Tidak bisa dikembalikan.')) return;
+    runEvidenceRequest(
+      () => api.delete(`/pos-transactions/${id}/evidence/photos/${photoId}`),
+      'Gagal menghapus foto'
+    );
+  };
+
+  const handleSaveWorkerStatus = (worker, startedAt) => {
+    const { status, completedAt } = workerStatusForm;
+    if (status === 'Done' && !window.confirm(`Selesaikan tugas ${worker.employee_name}? Tidak bisa dimundurkan.`)) {
+      return;
+    }
+    runEvidenceRequest(async () => {
+      await api.patch(`/pos-transactions/${id}/assignments/${worker.id}/status`, {
+        status,
+        started_at: startedAt,
+        completed_at: completedAt,
+      });
+      setWorkerStatusForm({ status: '', startedAt: '', completedAt: '' });
+    }, 'Gagal mengubah status worker');
   };
 
   const handleDeletePaymentProof = async (photoId) => {
@@ -2349,6 +2432,85 @@ export default function PosTransactionDetailPage() {
           <p className="mt-1 text-sm text-slate-500">
             Bukti per layanan (shared antar pekerja). Data lama tetap di section umum.
           </p>
+          {canEditEvidence && (
+            evidenceWorkers.length === 0 ? (
+              <p className="mt-3 text-sm text-amber-700">Tugaskan worker dulu untuk menambah foto.</p>
+            ) : (
+              <label className="mt-3 block text-sm text-slate-600">
+                Worker
+                <select
+                  className="mt-1 block w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                  value={selectedEvidenceWorkerId}
+                  onChange={(event) => {
+                    setEvidenceAssignmentId(event.target.value);
+                    setWorkerStatusForm({ status: '', startedAt: '', completedAt: '' });
+                  }}
+                >
+                  <option value="">Pilih worker</option>
+                  {evidenceWorkers.map((row) => (
+                    <option key={row.id} value={row.id}>
+                      {row.employee_name} • {row.assignment_status}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )
+          )}
+          {canEditEvidence && nextWorkerStatuses.length > 0 && (
+            <div className="mt-3 flex flex-wrap items-end gap-3">
+              <label className="block text-sm text-slate-600">
+                Ubah status
+                <select
+                  className="mt-1 block rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                  value={workerStatusForm.status}
+                  onChange={(event) =>
+                    setWorkerStatusForm((form) => ({ ...form, status: event.target.value }))
+                  }
+                >
+                  <option value="">Pilih status</option>
+                  {nextWorkerStatuses.map((status) => (
+                    <option key={status} value={status}>
+                      {status}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {needsStartTime && (
+                <label className="block text-sm text-slate-600">
+                  Jam mulai (WIB)
+                  <input
+                    type="datetime-local"
+                    className="mt-1 block rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                    value={workerStartedAt}
+                    onChange={(event) =>
+                      setWorkerStatusForm((form) => ({ ...form, startedAt: event.target.value }))
+                    }
+                  />
+                </label>
+              )}
+              {workerStatusForm.status === 'Done' && (
+                <label className="block text-sm text-slate-600">
+                  Jam selesai (WIB)
+                  <input
+                    type="datetime-local"
+                    className="mt-1 block rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                    value={workerStatusForm.completedAt}
+                    onChange={(event) =>
+                      setWorkerStatusForm((form) => ({ ...form, completedAt: event.target.value }))
+                    }
+                  />
+                </label>
+              )}
+              <button
+                type="button"
+                className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                disabled={evidenceUploading || !isWorkerStatusReady}
+                onClick={() => handleSaveWorkerStatus(selectedEvidenceWorker, workerStartedAt)}
+              >
+                Simpan status
+              </button>
+            </div>
+          )}
           <div className="mt-4 space-y-4">
             {((legacyEvidence?.before_photos || []).length > 0
               || (legacyEvidence?.after_photos || []).length > 0) && (
@@ -2409,7 +2571,24 @@ export default function PosTransactionDetailPage() {
                         : item.evidence?.after_photos || [];
                     return (
                       <div key={`${item.id}-${kind}`} className="space-y-2">
-                        <p className="text-sm font-semibold text-slate-800 capitalize">{kind}</p>
+                        <div className="flex items-center justify-between gap-3">
+                          <p className="text-sm font-semibold text-slate-800 capitalize">{kind}</p>
+                          {canEditEvidence && (
+                            <label className={`${selectedEvidenceWorkerId ? 'cursor-pointer' : 'cursor-not-allowed opacity-50'} relative rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 focus-within:ring-2 focus-within:ring-brand-500`}>
+                              {evidenceUploading ? 'Mengunggah...' : 'Tambah foto'}
+                              <input
+                                type="file"
+                                accept="image/*"
+                                className="sr-only"
+                                aria-label={`Tambah foto ${kind} ${item.service_name}`}
+                                disabled={evidenceUploading || !selectedEvidenceWorkerId}
+                                onChange={(event) =>
+                                  handleAddEvidencePhoto(item.id, kind, selectedEvidenceWorkerId, event)
+                                }
+                              />
+                            </label>
+                          )}
+                        </div>
                         {photos.length === 0 ? (
                           <p className="text-sm text-slate-500">
                             Belum ada foto {kind === 'before' ? 'before' : 'after'}
@@ -2446,6 +2625,17 @@ export default function PosTransactionDetailPage() {
                                   >
                                     <Download className="h-3.5 w-3.5" />
                                   </button>
+                                  {canEditEvidence && photo?.id && (
+                                    <button
+                                      type="button"
+                                      aria-label={`Hapus foto ${kind}`}
+                                      disabled={evidenceUploading}
+                                      onClick={() => handleDeleteEvidencePhoto(photo.id)}
+                                      className="absolute left-1.5 top-1.5 z-[1] inline-flex h-7 w-7 items-center justify-center rounded-full bg-rose-600 text-white shadow-lg disabled:opacity-50"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                    </button>
+                                  )}
                                 </div>
                               ) : (
                                 <div key={key} className="h-28 w-full rounded-xl bg-slate-200 animate-pulse" />

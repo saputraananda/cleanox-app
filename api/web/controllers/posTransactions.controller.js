@@ -3958,10 +3958,30 @@ export const updatePosAssignments = async (req, res) => {
       ['Assigned', 'In_Schedule', 'On_Progress'].includes(row.assignment_status)
     );
 
-    for (const row of activeRows) {
-      if (!desiredIds.includes(Number(row.employee_id))) {
-        await connection.query('DELETE FROM tr_worker_assignments WHERE id = ?', [row.id]);
+    const removedIds = activeRows
+      .filter((row) => !desiredIds.includes(Number(row.employee_id)))
+      .map((row) => row.id);
+
+    if (removedIds.length > 0) {
+      // Deleting an assignment cascades to its photos, so a worker with recorded work stays.
+      const [workedRows] = await connection.query(
+        `SELECT a.employee_name
+         FROM tr_worker_assignments a
+         WHERE a.id IN (?)
+           AND (a.arrival_photo_path IS NOT NULL
+             OR a.survey_at IS NOT NULL
+             OR EXISTS (SELECT 1 FROM tr_worker_assignment_photos p WHERE p.assignment_id = a.id))
+         FOR UPDATE`,
+        [removedIds]
+      );
+      if (workedRows.length > 0) {
+        await connection.rollback();
+        const names = workedRows.map((row) => row.employee_name).join(', ');
+        return res.status(400).json({
+          message: `${names} sudah punya hasil kerja di nota ini, jadi tidak bisa dilepas. Biarkan tetap tercentang lalu tambahkan worker lain.`,
+        });
       }
+      await connection.query('DELETE FROM tr_worker_assignments WHERE id IN (?)', [removedIds]);
     }
 
     const remainingActiveIds = new Set(
