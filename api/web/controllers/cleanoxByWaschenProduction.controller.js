@@ -1,4 +1,5 @@
 import cleanoxPool, { aloraPool } from '../../shared/db/cleanox.js';
+import { formatWaRecipient } from '../../shared/utils/whatsappGateway.js';
 
 const TRANSAKSI_TABLE = 'tr_rekap_transaksi_reguler_waschen';
 
@@ -43,28 +44,6 @@ const NOTIF_START_CUTOFF = '2026-05-12 16:40:00'; // 16:40 WIB, 4 Mei 2026
 /* Delay notifikasi setelah pengantaran_at (dalam menit) */
 // Development: 1 menit (cepat), Production: 60 menit (1 jam)
 const NOTIF_DELAY_MINUTES = process.env.NODE_ENV === 'development' ? 1 : 60;
-
-/**
- * Normalisasi nomor HP atau group JID ke format WhatsApp Gateway.
- * Jika berakhiran @g.us, dipertahankan sebagai group JID.
- * Jika nomor biasa, dikonversi ke format 62xxx.
- */
-function formatWaRecipient(to) {
-  if (!to) return null;
-  const toStr = String(to).trim();
-  if (toStr.endsWith('@g.us')) {
-    return toStr;
-  }
-  // Hapus semua karakter selain angka
-  let clean = toStr.replace(/\D/g, '');
-  if (clean.startsWith('0')) {
-    clean = '62' + clean.slice(1);
-  }
-  if (!clean.startsWith('62')) {
-    clean = '62' + clean;
-  }
-  return clean;
-}
 
 async function sendOnHoldWaNotification({ id, no_nota, customer_nama, nama_item, outlet }) {
   const waUrl = (process.env.ALORA_WA_URL || 'http://43.129.37.205:3000').replace(/\/$/, '');
