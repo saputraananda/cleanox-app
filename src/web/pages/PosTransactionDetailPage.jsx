@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useLocation, useParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { Download, FileSpreadsheet, FileText, ArrowLeft, Save, Copy, Send, ImagePlus, X, Plus, Minus, Pencil, Trash2 } from 'lucide-react';
 import api from '@shared/utils/api.js';
 import { compressImageClient } from '@shared/utils/clientImageCompressor.js';
@@ -23,6 +23,7 @@ import { downloadPosInternalInvoicePdf } from '@web/utils/posInternalInvoicePdf.
 import { downloadPosOrderFormPdf } from '@web/utils/posOrderFormPdf.js';
 import PosTakehomeStageTimeline from '@web/components/PosTakehomeStageTimeline.jsx';
 import PosPaymentPanel from '@web/components/PosPaymentPanel.jsx';
+import PosDeleteNotaModal from '@web/components/PosDeleteNotaModal.jsx';
 import PosCareReportModal from '@web/components/PosCareReportModal.jsx';
 import cleanoxLogo from '../../assets/cleanox.png';
 
@@ -153,6 +154,8 @@ const buildEvidenceDownloadName = ({ transactionNo, employeeName, kind, index, p
 export default function PosTransactionDetailPage() {
   const { id } = useParams();
   const location = useLocation();
+  const navigate = useNavigate();
+  const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const fromDashboard = location.state?.from === 'dashboard';
   const dashboardReturnState = location.state?.dashboardState || null;
   const [detail, setDetail] = useState(null);
@@ -1305,6 +1308,16 @@ export default function PosTransactionDetailPage() {
     }
   };
 
+  const handleNotaDeleted = async ({ needsApproval, message }) => {
+    setDeleteModalOpen(false);
+    if (!needsApproval) {
+      navigate('/cleanox-only/transactions', { replace: true });
+      return;
+    }
+    setScheduleSuccess(message);
+    await loadData({ silent: true });
+  };
+
   const handleCancelSubmit = async () => {
     if (scheduleSubmitting || scheduleProofs.cancel.files.length === 0) return;
     setScheduleSubmitting(true);
@@ -1342,6 +1355,20 @@ export default function PosTransactionDetailPage() {
           </Link>
           <h1 className="mt-2 text-2xl font-bold text-slate-900">{transaction.transaction_no}</h1>
           <p className="mt-1 text-sm text-slate-500">{transaction.customer_name} • {itemSummary}</p>
+          {detail.pending_deletion ? (
+            <p className="mt-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm font-semibold text-amber-800">
+              Menunggu approval hapus, diajukan {detail.pending_deletion.requested_by_name}: {detail.pending_deletion.reason}
+            </p>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setDeleteModalOpen(true)}
+              className="mt-2 inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm font-semibold text-rose-700 hover:bg-rose-100"
+            >
+              <Trash2 className="h-4 w-4" />
+              Hapus Nota
+            </button>
+          )}
           {isHistoryEntry && (
             <span className="mt-2 inline-flex rounded-full border border-violet-200 bg-violet-50 px-2.5 py-1 text-[11px] font-semibold text-violet-700">
               Input History
@@ -2654,8 +2681,17 @@ export default function PosTransactionDetailPage() {
         )}
       </div>
 
+      {deleteModalOpen && (
+        <PosDeleteNotaModal
+          transaction={transaction}
+          needsApproval={payments.length > 0}
+          onClose={() => setDeleteModalOpen(false)}
+          onDone={handleNotaDeleted}
+        />
+      )}
+
       {scheduleConfirm && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+        <div className="fixed inset-0 !mt-0 z-50 flex items-center justify-center bg-black/40 p-4">
           <div className="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl space-y-4">
             {scheduleConfirm.type === 'reschedule' ? (
               <>
@@ -2718,7 +2754,7 @@ export default function PosTransactionDetailPage() {
 
       {addItemModalOpen && (
         <BodyPortal>
-          <div className="fixed inset-0 z-[80] flex items-end sm:items-center justify-center bg-slate-900/40 p-3">
+          <div className="fixed inset-0 !mt-0 z-[80] flex items-end sm:items-center justify-center bg-slate-900/40 p-3">
             <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-[20px] border border-slate-200 bg-white shadow-xl">
               <div className="flex items-center justify-between gap-3 border-b border-slate-100 px-5 py-4">
                 <h3 className="text-[15px] font-bold text-slate-900">
@@ -2921,7 +2957,7 @@ export default function PosTransactionDetailPage() {
       {photoPreview && (
         <BodyPortal>
           <div
-            className="fixed inset-0 z-[90] flex items-center justify-center bg-black/80 p-4"
+            className="fixed inset-0 !mt-0 z-[90] flex items-center justify-center bg-black/80 p-4"
             onClick={closePhotoPreview}
           >
             <button

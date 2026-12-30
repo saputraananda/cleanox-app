@@ -967,6 +967,13 @@ export const getPosTransactionDetail = async (req, res) => {
       );
     }
 
+    const [[pendingDeletion]] = await cleanoxPool.query(
+      `SELECT requested_by_name, requested_at, reason
+       FROM tr_transaction_deletions
+       WHERE transaction_id = ? AND status = 'Pending'`,
+      [transactionId]
+    );
+
     const [tracking] = await cleanoxPool.query(
       `SELECT *
        FROM tr_tracking
@@ -1205,6 +1212,7 @@ export const getPosTransactionDetail = async (req, res) => {
           transaction.billing_hours == null ? null : Number(transaction.billing_hours),
       },
       customer_bundle,
+      pending_deletion: pendingDeletion || null,
       items: enrichedItems.map((item) => ({
         ...item,
         qty: Number(item.qty || 0),

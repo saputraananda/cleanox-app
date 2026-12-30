@@ -62,6 +62,8 @@ import {
   upsertItemWorkNote,
 } from '../../mobile/controllers/mobileTasks.controller.js';
 
+import { requestPosTransactionDeletion } from '../controllers/posTransactionDeletion.controller.js';
+
 const router = Router();
 
 const handleCustomerPhotoUpload = (req, res, next) => {
@@ -146,6 +148,7 @@ router.delete('/:id/items/:itemId', deletePosTransactionItem);
 router.post('/:id/items', addPosTransactionItem);
 router.patch('/:id/reschedule', handleScheduleProofUpload, reschedulePosTransaction);
 router.patch('/:id/cancel', handleScheduleProofUpload, cancelPosTransaction);
+router.post('/:id/delete-request', requestPosTransactionDeletion);
 router.patch('/:id/assignments', updatePosAssignments);
 
 // Backup for a daily worker who cannot update: the admin runs the mobile handlers for them.

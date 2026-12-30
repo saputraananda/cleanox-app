@@ -33,6 +33,9 @@ import academyRoutes from './api/mobile/academy/academy.routes.js';
 import { CLEANOX_OJT_UPLOAD_DIR } from './api/mobile/academy/utils/academyUpload.js';
 import internalPayslipRoutes from './api/internal/routes/internalPayslip.routes.js';
 import internalPhotosRoutes from './api/internal/routes/internalPhotos.routes.js';
+import externalPaymentProofsRoutes from './api/external/routes/externalPaymentProofs.routes.js';
+import internalCustomerAccountsRoutes from './api/internal/routes/internalCustomerAccounts.routes.js';
+import internalNotaDeletionsRoutes from './api/internal/routes/internalNotaDeletions.routes.js';
 import { getAppBuildId } from './api/shared/utils/appBuildVersion.js';
 
 
@@ -63,6 +66,9 @@ app.use(
     credentials: true,
   })
 );
+// sebelum express.json(): rute ini memeriksa hash isi mentah
+app.use('/api/internal/customer-accounts', internalCustomerAccountsRoutes);
+app.use('/api/internal/nota-deletions', internalNotaDeletionsRoutes);
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
@@ -93,6 +99,7 @@ app.use('/api/academy', academyRoutes);
 app.use('/cleanox-uploads/academy/ojt', express.static(CLEANOX_OJT_UPLOAD_DIR));
 app.use('/api/internal/payslips', internalPayslipRoutes);
 app.use('/api/internal/photos', internalPhotosRoutes);
+app.use('/api/external/payment-proofs', externalPaymentProofsRoutes);
 
 /* ── Avatar Image Proxy (Bypasses CORS for PDF & Client Images) ── */
 app.get('/api/avatar-proxy', (req, res) => {
