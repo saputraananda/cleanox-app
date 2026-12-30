@@ -26,20 +26,21 @@ async function loadEmployeeNames(employeeIds) {
   return new Map(rows.map((row) => [row.employee_id, row.full_name]));
 }
 
-/** Pembayaran nota Waschen dalam rentang, tanpa potong saldo (saldo dihitung saat topup). */
+/** Pembayaran nota Waschen dalam rentang. Saldo gratis bukan pendapatan; `is_balance` menandai potong saldo. */
 export async function loadWaschenPayments(dateStart, dateEnd) {
   const [rows] = await waschenPool.query(
     `SELECT t.id AS transaction_id, t.order_no AS no_nota, o.full_name AS outlet, l.amount,
             DATE_FORMAT(l.created_at, '%Y-%m-%d') AS tanggal, l.created_at AS waktu_pembayaran,
             c.name AS customer_nama, t.order_date AS tgl_terima, t.estimated_finished_at AS tgl_selesai,
-            t.cashier_employee_id, t.legacy_cashier_name, ${HAS_CLEANOX_SQL} AS is_cleanox
+            t.cashier_employee_id, t.legacy_cashier_name, ${HAS_CLEANOX_SQL} AS is_cleanox,
+            (LOWER(COALESCE(l.payment_method, '')) LIKE 'potong saldo%') AS is_balance
        FROM tr_payment_log l
        JOIN tr_transaction t ON t.id = l.transaction_id
        JOIN mst_outlet o ON o.id = t.outlet_id
        LEFT JOIN mst_customer c ON c.id = t.customer_id
       WHERE l.created_at >= ? AND l.created_at < DATE_ADD(?, INTERVAL 1 DAY)
         AND l.log_type IN ('DP', 'Lunas', 'Pelunasan')
-        AND COALESCE(l.payment_method, '') NOT LIKE 'Potong Saldo%'
+        AND LOWER(COALESCE(l.payment_method, '')) NOT REGEXP 'potong saldo (kompensasi|partnership|kol)'
         AND ${NOT_DELETED_SQL}
         AND t.order_no NOT IN (?)
         AND NOT (o.full_name LIKE '%legenda%' AND (COALESCE(c.name, '') LIKE '%haji%'
@@ -117,7 +118,6 @@ export async function loadPosPayments(dateStart, dateEnd) {
        JOIN tr_transactions t ON t.id = p.transaction_id
        LEFT JOIN mst_payment_method pm ON pm.id = p.payment_method_id
       WHERE p.voided_at IS NULL AND t.status <> 'Cancelled'
-        AND COALESCE(pm.requires_member_balance, 0) = 0
         AND DATE(p.paid_date) BETWEEN ? AND ?
       ORDER BY p.paid_date, p.id`,
     [dateStart, dateEnd]

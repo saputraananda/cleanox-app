@@ -27,10 +27,13 @@ function countSegments(orders, dateStart) {
   return counts;
 }
 
+// Saldo sudah dihitung cabang saat topup, jadi pemakaiannya tidak dihitung lagi sebagai penjualan cabang.
+const isBranchSale = (row) => !Number(row.is_balance);
+
 /** Performa per cabang yang punya target. */
 export function buildOutletPerformance({ payments, topups, targets, orders, period }) {
   const { date_start: dateStart, date_end: dateEnd, as_of_date: asOfDate } = period;
-  const sales = [...payments, ...topups].filter((row) => row.tanggal <= asOfDate);
+  const sales = [...payments.filter(isBranchSale), ...topups].filter((row) => row.tanggal <= asOfDate);
   const actual = sumByOutlet(sales);
   const actualAsOfDate = sumByOutlet(sales.filter((row) => row.tanggal === asOfDate));
   const cleanoxSales = sumByOutlet(payments.filter((row) => row.is_cleanox && row.tanggal <= asOfDate));
@@ -91,8 +94,9 @@ export function buildDailyTrends(payments, topups, asOfDate) {
     .filter((row) => row.tanggal <= asOfDate)
     .map((row) => ({ tanggal: row.tanggal, outlet: row.outlet, sales: Number(row.amount || 0) }));
   return {
-    total: toTrendRows([...payments, ...topups]),
-    waschenOnly: toTrendRows([...payments.filter((row) => !row.is_cleanox), ...topups]),
+    // Saldo yang dipakai untuk nota Cleanox tetap masuk total, karena porsi Cleanox = total - waschenOnly.
+    total: toTrendRows([...payments.filter((row) => row.is_cleanox || isBranchSale(row)), ...topups]),
+    waschenOnly: toTrendRows([...payments.filter((row) => !row.is_cleanox && isBranchSale(row)), ...topups]),
   };
 }
 
