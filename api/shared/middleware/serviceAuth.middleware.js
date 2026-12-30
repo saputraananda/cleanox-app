@@ -79,3 +79,9 @@ export const requirePhotoServiceSignature = createServiceSignatureGuard({
   keyVariables: PHOTO_KEY_VARIABLES,
   notConfiguredMessage: 'Layanan foto belum dikonfigurasi',
 });
+
+// Kunci akun pelanggan dipisah: ini satu-satunya kunci cleanox-customer yang boleh menulis data.
+export const requireAccountServiceSignature = createServiceSignatureGuard({
+  keyVariables: { current: 'CLEANOX_ACCOUNT_SERVICE_KEY_CURRENT', next: 'CLEANOX_ACCOUNT_SERVICE_KEY_NEXT' },
+  notConfiguredMessage: 'Layanan akun pelanggan belum dikonfigurasi',
+});
