@@ -69,6 +69,8 @@ function formatCutoffLabel(dateStart, dateEnd) {
   return `${formatDateId(dateStart)} – ${formatDateId(dateEnd)}`;
 }
 
+const PAYMENT_STATUS_LABELS = { lunas: 'Lunas', dp: 'DP' };
+
 export default function PosWaschenReferralPage() {
   const activeCutoff = useMemo(() => getActiveCutoffPeriod(), []);
   const [filterType, setFilterType] = useState('bulan');
@@ -77,6 +79,7 @@ export default function PosWaschenReferralPage() {
   const [rows, setRows] = useState([]);
   const [totalCustomers, setTotalCustomers] = useState(0);
   const [totalNominal, setTotalNominal] = useState(0);
+  const [totalBonus, setTotalBonus] = useState(0);
   const [dateStart, setDateStart] = useState('');
   const [dateEnd, setDateEnd] = useState('');
   const [loading, setLoading] = useState(true);
@@ -104,6 +107,7 @@ export default function PosWaschenReferralPage() {
       setRows(data.rows || []);
       setTotalCustomers(Number(data.total_customers || 0));
       setTotalNominal(Number(data.total_nominal || 0));
+      setTotalBonus(Number(data.total_bonus || 0));
       setDateStart(data.filter?.date_start || '');
       setDateEnd(data.filter?.date_end || '');
       setExpandedKey(null);
@@ -257,7 +261,7 @@ export default function PosWaschenReferralPage() {
           </button>
         </div>
 
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
           <label className="block space-y-1.5 text-[12.5px] text-slate-600">
             <span className="font-medium">Tahun</span>
             <select
@@ -300,6 +304,12 @@ export default function PosWaschenReferralPage() {
             </p>
             <p className="mt-1 text-lg font-bold text-slate-900">{formatRp(totalNominal)}</p>
           </div>
+          <div className="rounded-[12px] border border-slate-200 bg-slate-50 px-4 py-3">
+            <p className="text-[10px] font-semibold uppercase tracking-[.12em] text-slate-400">
+              Total bonus
+            </p>
+            <p className="mt-1 text-lg font-bold text-emerald-700">{formatRp(totalBonus)}</p>
+          </div>
         </div>
 
         {cutoffLabel && (
@@ -312,7 +322,7 @@ export default function PosWaschenReferralPage() {
           Dihitung dari <span className="font-semibold text-slate-500">transaksi pertama</span>{' '}
           customer sumber Waschen (non-batal) yang{' '}
           <span className="font-semibold text-slate-500">service_date</span>-nya masuk cutoff.
-          Klik baris pegawai untuk melihat detail.
+          Bonus hanya dihitung untuk nota lunas. Klik baris pegawai untuk melihat detail.
         </p>
       </div>
 
@@ -340,12 +350,15 @@ export default function PosWaschenReferralPage() {
                   <th className="px-4 py-3 text-right text-[12px] font-semibold text-white/90 uppercase tracking-wider">
                     Jumlah Customer Berhasil
                   </th>
+                  <th className="px-4 py-3 text-right text-[12px] font-semibold text-white/90 uppercase tracking-wider">
+                    Total Bonus
+                  </th>
                 </tr>
               </thead>
               <tbody>
                 {rows.length === 0 ? (
                   <tr>
-                    <td colSpan={4} className="px-4 py-16 text-center">
+                    <td colSpan={5} className="px-4 py-16 text-center">
                       <Inbox className="w-12 h-12 text-gray-200 mx-auto mb-3" />
                       <p className="text-gray-400 font-medium">
                         Belum ada pegawai dengan customer transaksi pertama pada periode cutoff ini
@@ -382,10 +395,13 @@ export default function PosWaschenReferralPage() {
                           <td className="px-4 py-3 text-right font-semibold text-slate-900">
                             {row.customer_count}
                           </td>
+                          <td className="px-4 py-3 text-right font-semibold text-emerald-700">
+                            {formatRp(row.total_bonus)}
+                          </td>
                         </tr>
                         {isOpen && (
                           <tr className="bg-slate-50/60">
-                            <td colSpan={4} className="px-4 py-3">
+                            <td colSpan={5} className="px-4 py-3">
                               {customers.length === 0 ? (
                                 <p className="text-[12px] text-slate-400 py-2">
                                   Tidak ada detail customer.
@@ -407,6 +423,12 @@ export default function PosWaschenReferralPage() {
                                         <th className="px-3 py-2 text-right font-semibold text-slate-500">
                                           Nominal
                                         </th>
+                                        <th className="px-3 py-2 text-left font-semibold text-slate-500">
+                                          Status bayar
+                                        </th>
+                                        <th className="px-3 py-2 text-right font-semibold text-slate-500">
+                                          Bonus
+                                        </th>
                                       </tr>
                                     </thead>
                                     <tbody>
@@ -426,6 +448,12 @@ export default function PosWaschenReferralPage() {
                                           </td>
                                           <td className="px-3 py-2 text-right text-slate-800 font-semibold">
                                             {formatRp(c.final_amount)}
+                                          </td>
+                                          <td className="px-3 py-2 text-slate-600">
+                                            {PAYMENT_STATUS_LABELS[c.payment_status] || 'Belum Lunas'}
+                                          </td>
+                                          <td className="px-3 py-2 text-right text-emerald-700 font-semibold">
+                                            {formatRp(c.bonus)}
                                           </td>
                                         </tr>
                                       ))}

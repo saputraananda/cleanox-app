@@ -1,6 +1,11 @@
 import ExcelJS from 'exceljs';
 import cleanoxPool from '../../shared/db/cleanox.js';
 import { resolveCutoffPeriod } from '../../shared/utils/posCutoffPeriod.js';
+import { calculateWaschenReferralBonus } from '../../shared/utils/waschenReferralBonus.js';
+
+const PAYMENT_STATUS_LABELS = { lunas: 'Lunas', dp: 'DP' };
+
+const sumBy = (rows, key) => rows.reduce((sum, row) => sum + row[key], 0);
 
 function employeeGroupKey(employeeId, employeeName) {
   if (employeeId != null) return `id:${employeeId}`;
@@ -41,7 +46,8 @@ async function fetchWaschenReferralFirstTxData({ date_start, date_end }) {
        t.id AS transaction_id,
        t.transaction_no,
        t.service_date,
-       t.final_amount
+       t.final_amount,
+       t.payment_status
      FROM mst_customers c
      INNER JOIN mst_referral_sources rs ON rs.id = c.referral_source_id
      INNER JOIN tr_transactions t
@@ -85,6 +91,8 @@ async function fetchWaschenReferralFirstTxData({ date_start, date_end }) {
       transaction_no: row.transaction_no || '',
       service_date: row.service_date,
       final_amount: Number(row.final_amount || 0),
+      payment_status: row.payment_status || null,
+      bonus: calculateWaschenReferralBonus(row.final_amount, row.payment_status),
     };
   });
 }
@@ -119,6 +127,8 @@ function groupLeaderboardRows(flatRows) {
       transaction_no: row.transaction_no,
       service_date: row.service_date,
       final_amount: row.final_amount,
+      payment_status: row.payment_status,
+      bonus: row.bonus,
     });
     group.customer_count += 1;
   }
@@ -130,6 +140,7 @@ function groupLeaderboardRows(flatRows) {
       if (da !== db) return da < db ? -1 : 1;
       return a.transaction_id - b.transaction_id;
     });
+    group.total_bonus = sumBy(group.customers, 'bonus');
     return group;
   });
 
@@ -188,7 +199,8 @@ export const getWaschenReferralLeaderboard = async (req, res) => {
     });
     const rows = groupLeaderboardRows(flatRows);
     const total_customers = rows.reduce((sum, row) => sum + row.customer_count, 0);
-    const total_nominal = flatRows.reduce((sum, row) => sum + row.final_amount, 0);
+    const total_nominal = sumBy(flatRows, 'final_amount');
+    const total_bonus = sumBy(flatRows, 'bonus');
 
     return res.json({
       filter: {
@@ -201,6 +213,7 @@ export const getWaschenReferralLeaderboard = async (req, res) => {
       rows,
       total_customers,
       total_nominal,
+      total_bonus,
     });
   } catch (error) {
     if (error.status === 400) {
@@ -238,7 +251,11 @@ export const exportWaschenReferralExcel = async (req, res) => {
       { header: 'Tanggal Trx Awal', key: 'service_date', width: 16 },
       { header: 'No Transaksi', key: 'transaction_no', width: 24 },
       { header: 'Nominal', key: 'final_amount', width: 16 },
+      { header: 'Status Bayar', key: 'payment_status', width: 14 },
+      { header: 'Bonus', key: 'bonus', width: 14 },
     ];
+    sheet.getColumn('final_amount').numFmt = '#,##0';
+    sheet.getColumn('bonus').numFmt = '#,##0';
 
     sorted.forEach((row, index) => {
       sheet.addRow({
@@ -248,8 +265,15 @@ export const exportWaschenReferralExcel = async (req, res) => {
         service_date: formatServiceDateYmd(row.service_date),
         transaction_no: row.transaction_no || '',
         final_amount: row.final_amount,
+        payment_status: PAYMENT_STATUS_LABELS[row.payment_status] || 'Belum Lunas',
+        bonus: row.bonus,
       });
     });
+    sheet.addRow({
+      transaction_no: 'TOTAL',
+      final_amount: sumBy(sorted, 'final_amount'),
+      bonus: sumBy(sorted, 'bonus'),
+    }).font = { bold: true };
 
     const filename = `referral-waschen-${period.date_start}_sd_${period.date_end}.xlsx`;
     res.setHeader(
